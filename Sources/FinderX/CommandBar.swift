@@ -46,6 +46,62 @@ class HoverButton: NSButton {
     }
 }
 
+/// Knopf im Menüband: Symbol (in einem festen 20-pt-Platz) und Beschriftung als Block
+/// senkrecht zentriert, alle Beschriftungen auf derselben Linie.
+final class RibbonButton: HoverButton {
+    private let iconView = NSImageView()
+    private let label = NSTextField(labelWithString: "")
+
+    init(title: String, symbol: String) {
+        super.init(frame: .zero)
+        self.title = ""
+        setAccessibilityLabel(title)
+        toolTip = title
+
+        iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        iconView.symbolConfiguration = .init(pointSize: 15, weight: .regular)
+        iconView.imageScaling = .scaleNone
+        label.stringValue = title
+        label.font = .systemFont(ofSize: 11)
+        label.alignment = .center
+
+        let column = NSStackView(views: [iconView, label])
+        column.orientation = .vertical
+        column.alignment = .centerX
+        column.spacing = 3
+        column.translatesAutoresizingMaskIntoConstraints = false
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(column)
+        let width = max(58, ceil(label.fittingSize.width) + 14)
+        NSLayoutConstraint.activate([
+            iconView.heightAnchor.constraint(equalToConstant: 20),
+            column.centerXAnchor.constraint(equalTo: centerXAnchor),
+            column.centerYAnchor.constraint(equalTo: centerYAnchor),
+            widthAnchor.constraint(equalToConstant: width),
+        ])
+        updateColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isEnabled: Bool {
+        didSet { updateColors() }
+    }
+
+    /// Klicks auf Symbol oder Text gehen an den Knopf selbst.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let sv = superview else { return nil }
+        return frame.contains(sv.convert(point, to: sv)) && !isHidden ? self : nil
+    }
+
+    private func updateColors() {
+        let color: NSColor = isEnabled ? .labelColor : .tertiaryLabelColor
+        iconView.contentTintColor = color
+        label.textColor = color
+    }
+}
+
 /// Menüband (Befehlsleiste) im Stil von Windows 11.
 final class CommandBar: NSView {
     private weak var browser: BrowserViewController?
@@ -105,18 +161,11 @@ final class CommandBar: NSView {
     // MARK: Bausteine
 
     private func button(_ title: String, _ symbol: String, _ action: Selector) -> NSButton {
-        let b = HoverButton()
-        b.title = title
-        b.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-        b.symbolConfiguration = .init(pointSize: 15, weight: .regular)
-        b.imagePosition = .imageAbove
-        b.font = .systemFont(ofSize: 11)
+        let b = RibbonButton(title: title, symbol: symbol)
         b.target = browser
         b.action = action
-        b.toolTip = title
         b.translatesAutoresizingMaskIntoConstraints = false
         b.heightAnchor.constraint(equalToConstant: 46).isActive = true
-        b.widthAnchor.constraint(greaterThanOrEqualToConstant: 58).isActive = true
         return b
     }
 

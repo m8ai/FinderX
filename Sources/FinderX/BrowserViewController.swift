@@ -25,6 +25,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
     private var upButton: NSButton!
 
     private let watcher = DirectoryWatcher()
+    private var watchedURL: URL?
     private var searchToken: CancelToken?
     private(set) var isSearching = false
     private var observers: [NSObjectProtocol] = []
@@ -153,6 +154,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
 
     func tearDown() {
         watcher.stop()
+        watchedURL = nil
         searchToken?.cancel()
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
@@ -288,7 +290,10 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         updateTitle()
         updateNavButtons()
         if isViewLoaded, view.window != nil { sidebar.reveal(url) }
-        watcher.watch(url) { [weak self] in self?.directoryChangedOnDisk() }
+        if watchedURL != url {
+            watchedURL = url
+            watcher.watch(url) { [weak self] in self?.directoryChangedOnDisk() }
+        }
         selectionChanged()
     }
 
@@ -471,7 +476,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let options: FileManager.DirectoryEnumerationOptions = showHidden ? [.skipsPackageDescendants]
                 : [.skipsHiddenFiles, .skipsPackageDescendants]
-            guard let e = FileManager.default.enumerator(at: root, includingPropertiesForKeys: FileItem.resourceKeys,
+            guard let e = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [],
                                                          options: options, errorHandler: { _, _ in true }) else { return }
             var batch: [FileItem] = []
             var count = 0

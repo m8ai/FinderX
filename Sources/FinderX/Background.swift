@@ -70,6 +70,10 @@ final class FolderSizeCalculator {
         queue.addOperation {
             guard let result = Self.measure(url, token: token) else { return }
             DispatchQueue.main.async {
+                if self.cache.count > 5000 {
+                    let now = Date()
+                    self.cache = self.cache.filter { now.timeIntervalSince($0.value.date) < 120 }
+                }
                 self.cache[url] = (result.size, result.files, result.folders, Date())
                 if !token.isCancelled { completion(result.size) }
             }
@@ -77,22 +81,33 @@ final class FolderSizeCalculator {
     }
 
     /// Größe, Anzahl Dateien und Ordner (synchron, für Hintergrund-Threads).
+    /// Nutzt fts(3) direkt: liefert die stat-Daten ohne URL-Objekte und ist ein Vielfaches
+    /// schneller als FileManager.enumerator mit resourceValues.
     static func measure(_ url: URL, token: CancelToken?) -> (size: Int64, files: Int, folders: Int)? {
-        let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .fileSizeKey]
-        guard let e = FileManager.default.enumerator(at: url, includingPropertiesForKeys: keys,
-                                                     options: [], errorHandler: { _, _ in true }) else { return nil }
         var size: Int64 = 0, files = 0, folders = 0, n = 0
-        for case let child as URL in e {
-            n += 1
-            if n % 500 == 0, token?.isCancelled == true { return nil }
-            guard let v = try? child.resourceValues(forKeys: Set(keys)) else { continue }
-            if v.isRegularFile == true {
-                files += 1
-                size += Int64(v.fileSize ?? 0)
-            } else if v.isDirectory == true {
-                folders += 1
+        let ok: Bool = url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return false }
+            let dup = strdup(path)
+            defer { free(dup) }
+            var argv: [UnsafeMutablePointer<CChar>?] = [dup, nil]
+            guard let fts = fts_open(&argv, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, nil) else { return false }
+            defer { fts_close(fts) }
+            while let ent = fts_read(fts) {
+                n += 1
+                if n % 1000 == 0, token?.isCancelled == true { return false }
+                let level = ent.pointee.fts_level
+                switch Int32(ent.pointee.fts_info) {
+                case FTS_D:
+                    if level > 0 { folders += 1 }
+                case FTS_F:
+                    files += 1
+                    if let st = ent.pointee.fts_statp { size += Int64(st.pointee.st_size) }
+                default:
+                    break
+                }
             }
+            return true
         }
-        return (size, files, folders)
+        return ok ? (size, files, folders) : nil
     }
 }

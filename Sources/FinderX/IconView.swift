@@ -68,13 +68,17 @@ enum ViewMode: String, CaseIterable {
 /// Vorschaubilder (Bilder, PDFs, Videos …) über QuickLook, mit Zwischenspeicher.
 final class ThumbnailCache {
     static let shared = ThumbnailCache()
-    private let cache = NSCache<NSString, NSImage>()
+    private let cache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 1500
+        return c
+    }()
     private var pending: Set<String> = []
 
     /// Liefert sofort ein Bild (Vorschau oder Symbol) und meldet ein besseres später über `completion`.
     func image(for item: FileItem, size: CGFloat, scale: CGFloat,
                completion: @escaping (NSImage) -> Void) -> NSImage {
-        let icon = IconCache.shared.icon(for: item.url, size: size)
+        let icon = IconCache.shared.icon(for: item, size: size)
         guard !item.isDirectory, size >= 48 else { return icon }
         let key = "\(item.url.path)|\(Int(size))|\(item.modified?.timeIntervalSince1970 ?? 0)" as NSString
         if let img = cache.object(forKey: key) { return img }

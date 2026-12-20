@@ -36,8 +36,15 @@ final class FileClipboard {
                                 options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
     }
 
+    private var canPasteCache: (changeCount: Int, value: Bool)?
+
+    /// Wird bei jeder Auswahländerung gefragt: Ergebnis pro Zwischenablage-Stand merken.
     var canPaste: Bool {
-        pasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+        let count = pasteboard.changeCount
+        if let c = canPasteCache, c.changeCount == count { return c.value }
+        let value = pasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+        canPasteCache = (count, value)
+        return value
     }
 
     /// Nach dem Einfügen ausgeschnittener Dateien wird die Zwischenablage geleert (wie unter Windows).

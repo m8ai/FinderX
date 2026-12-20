@@ -46,10 +46,14 @@ final class SidebarNode {
         let urls = (try? FileManager.default.contentsOfDirectory(
             at: url, includingPropertiesForKeys: keys,
             options: Preferences.showHidden ? [] : [.skipsHiddenFiles])) ?? []
+        let keySet = Set(keys)
         return urls.filter {
-            let v = try? $0.resourceValues(forKeys: Set(keys))
+            let v = try? $0.resourceValues(forKeys: keySet)
             return v?.isDirectory == true && v?.isPackage != true
-        }.sorted { Format.displayName($0).localizedStandardCompare(Format.displayName($1)) == .orderedAscending }
+        }
+        .map { (url: $0, name: Format.displayName($0)) }
+        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        .map(\.url)
     }
 
     var icon: NSImage? {

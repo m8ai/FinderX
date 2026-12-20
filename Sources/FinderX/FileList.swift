@@ -43,6 +43,8 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     private(set) var mode: ViewMode = .details
     private(set) var items: [FileItem] = []
     private var allItems: [FileItem] = []
+    /// Zeile je Element, damit Rückmeldungen (Ordnergrößen) nicht die ganze Liste durchsuchen.
+    private var rowIndex: [ObjectIdentifier: Int] = [:]
     private(set) var sortKey: FileColumn = .name
     private(set) var ascending = true
     private var renamingURL: URL?
@@ -196,6 +198,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             return asc ? result == .orderedAscending : result == .orderedDescending
         }
         items = list
+        rowIndex = Dictionary(uniqueKeysWithValues: list.enumerated().map { (ObjectIdentifier($0.element), $0.offset) })
         reloadActiveView()
         if keepSelection {
             setSelection(IndexSet(items.indices.filter { previous.contains(items[$0].url) }), scroll: false)
@@ -218,7 +221,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
                 guard let self, let item else { return }
                 item.folderSize = size
                 // Zelle direkt aktualisieren statt die Zeile neu zu laden (würde ein laufendes Umbenennen abbrechen).
-                if let row = self.items.firstIndex(where: { $0 === item }) {
+                if let row = self.rowIndex[ObjectIdentifier(item)], row < self.items.count, self.items[row] === item {
                     if self.mode == .details {
                         if row < self.table.numberOfRows,
                            let cell = self.table.view(atColumn: self.table.column(withIdentifier: FileColumn.size.identifier),
@@ -300,7 +303,9 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     func select(_ urls: [URL], scroll: Bool = true) {
         let wanted = Set(urls.map(\.pathKey))
-        let rows = IndexSet(items.indices.filter { wanted.contains(items[$0].url.pathKey) })
+        // Elternordner nur einmal je Ordner auflösen statt realpath für jedes Element.
+        let keys = PathKeyResolver()
+        let rows = IndexSet(items.indices.filter { wanted.contains(keys.key(for: items[$0].url)) })
         setSelection(rows, scroll: scroll)
     }
 
@@ -339,7 +344,8 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     func beginRename(_ url: URL) {
         let key = url.pathKey
-        guard let row = items.firstIndex(where: { $0.url.pathKey == key }) else { return }
+        let keys = PathKeyResolver()
+        guard let row = items.firstIndex(where: { keys.key(for: $0.url) == key }) else { return }
         setSelection([row], scroll: true)
         guard let field = nameField(forRow: row) else { return }
         let item = items[row]

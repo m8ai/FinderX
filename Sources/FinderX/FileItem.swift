@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 
 /// Ein Eintrag in der Dateiliste.
 final class FileItem {
@@ -15,6 +16,7 @@ final class FileItem {
     let created: Date?
     let fileSize: Int64?
     let typeDescription: String
+    let contentType: UTType?
     /// Asynchron berechnete Ordnergröße.
     var folderSize: Int64?
 
@@ -26,12 +28,13 @@ final class FileItem {
     static let resourceKeys: [URLResourceKey] = [
         .isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .isHiddenKey,
         .contentModificationDateKey, .creationDateKey, .fileSizeKey,
-        .localizedTypeDescriptionKey, .localizedNameKey,
+        .localizedTypeDescriptionKey, .localizedNameKey, .contentTypeKey,
     ]
+    private static let resourceKeySet = Set(resourceKeys)
 
     init(url: URL) {
         self.url = url
-        let v = try? url.resourceValues(forKeys: Set(Self.resourceKeys))
+        let v = try? url.resourceValues(forKeys: Self.resourceKeySet)
         name = url.lastPathComponent
         isSymlink = v?.isSymbolicLink ?? false
         var dir = v?.isDirectory ?? false
@@ -47,6 +50,7 @@ final class FileItem {
         created = v?.creationDate
         fileSize = dir ? nil : (v?.fileSize).map(Int64.init)
         typeDescription = v?.localizedTypeDescription ?? (dir ? "Ordner" : "Datei")
+        contentType = v?.contentType
         if dir, let localized = v?.localizedName, !localized.isEmpty {
             displayName = localized
         } else {
@@ -54,7 +58,7 @@ final class FileItem {
         }
     }
 
-    var icon: NSImage { IconCache.shared.icon(for: url) }
+    var icon: NSImage { IconCache.shared.icon(for: self) }
 
     /// Liest den Inhalt eines Ordners.
     static func load(directory: URL, showHidden: Bool) throws -> [FileItem] {
@@ -76,6 +80,22 @@ final class IconCache {
         let key = "\(url.path)|\(Int(size))" as NSString
         if let img = cache.object(forKey: key) { return img }
         let img = NSWorkspace.shared.icon(forFile: url.path)
+        img.size = NSSize(width: size, height: size)
+        cache.setObject(img, forKey: key)
+        return img
+    }
+
+    /// Symbol für einen Listeneintrag. Normale Dateien teilen sich das Symbol ihres Dateityps
+    /// (eine Abfrage pro Typ statt pro Datei, wie im Explorer). Ordner, Pakete (.app),
+    /// Aliasse und Symlinks behalten ihr eigenes Symbol.
+    func icon(for item: FileItem, size: CGFloat = 16) -> NSImage {
+        guard !item.isDirectory, !item.isSymlink, let type = item.contentType,
+              !type.conforms(to: .aliasFile), !type.conforms(to: .application) else {
+            return icon(for: item.url, size: size)
+        }
+        let key = "type:\(type.identifier)|\(Int(size))" as NSString
+        if let img = cache.object(forKey: key) { return img }
+        let img = NSWorkspace.shared.icon(for: type)
         img.size = NSSize(width: size, height: size)
         cache.setObject(img, forKey: key)
         return img
@@ -114,5 +134,22 @@ extension URL {
     /// Vergleichsschlüssel, der Symlinks im Elternpfad auflöst (/tmp == /private/tmp).
     var pathKey: String {
         deletingLastPathComponent().resolvingSymlinksInPath().path + "/" + lastPathComponent
+    }
+}
+
+/// Berechnet `pathKey` für viele URLs, löst dabei jeden Elternordner nur einmal auf.
+final class PathKeyResolver {
+    private var parents: [String: String] = [:]
+
+    func key(for url: URL) -> String {
+        let parent = url.deletingLastPathComponent()
+        let resolved: String
+        if let r = parents[parent.path] {
+            resolved = r
+        } else {
+            resolved = parent.resolvingSymlinksInPath().path
+            parents[parent.path] = resolved
+        }
+        return resolved + "/" + url.lastPathComponent
     }
 }
