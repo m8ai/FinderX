@@ -67,7 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func showAbout(_ sender: Any?) {
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "FinderX",
-            .applicationVersion: "0.1",
+            .applicationVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
             .credits: NSAttributedString(string: "Ein schlanker Dateimanager im Stil des Windows Explorers."),
         ])
     }

@@ -15,6 +15,11 @@ enum Preferences {
         set { defaults.set(newValue, forKey: "computeFolderSizes"); notify() }
     }
 
+    static var showPreviewPane: Bool {
+        get { defaults.bool(forKey: "showPreviewPane") }
+        set { defaults.set(newValue, forKey: "showPreviewPane"); notify() }
+    }
+
     static var showSidebar: Bool {
         get { defaults.object(forKey: "showSidebar") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "showSidebar"); notify() }

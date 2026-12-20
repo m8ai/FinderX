@@ -102,6 +102,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         DispatchQueue.main.async { WindowManager.shared.remove(self) }
     }
 
+    /// Alle Fenster teilen sich einen Rückgängig-Verlauf für Dateioperationen.
+    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? {
+        FileUndoManager.shared
+    }
+
     func windowDidResize(_ notification: Notification) {
         if let frame = window?.frame { Preferences.lastWindowFrame = frame }
     }

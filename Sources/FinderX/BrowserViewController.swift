@@ -15,6 +15,11 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
     private let statusBar = StatusBar()
     private let searchField = NSSearchField()
     private let splitView = NSSplitView()
+    private let previewPane = PreviewPane()
+    /// Ordner, der gerade geladen wird (für schnelle Folgenavigation).
+    private var pendingURL: URL?
+    private var loadGeneration = 0
+    private var isLoading = false
     private var backButton: NSButton!
     private var forwardButton: NSButton!
     private var upButton: NSButton!
@@ -74,9 +79,12 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         fileList.browser = self
         splitView.addArrangedSubview(sidebar.view)
         splitView.addArrangedSubview(fileList.view)
+        splitView.addArrangedSubview(previewPane)
         splitView.setHoldingPriority(.init(260), forSubviewAt: 0)
         splitView.setHoldingPriority(.init(250), forSubviewAt: 1)
+        splitView.setHoldingPriority(.init(255), forSubviewAt: 2)
         sidebar.view.isHidden = !Preferences.showSidebar
+        previewPane.isHidden = !Preferences.showPreviewPane
 
         for v in [navRow, commandBar, topSeparator, splitView, bottomSeparator, statusBar] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
@@ -108,9 +116,9 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        if !loadDirectory(currentURL) {
-            currentURL = FileManager.default.homeDirectoryForCurrentUser
-            _ = loadDirectory(currentURL)
+        let start = currentURL
+        loadDirectory(start, initial: true) { [weak self] ok in
+            if !ok { self?.loadDirectory(FileManager.default.homeDirectoryForCurrentUser, initial: true) }
         }
         let nc = NotificationCenter.default
         observers.append(nc.addObserver(forName: Preferences.didChange, object: nil, queue: .main) { [weak self] _ in
@@ -137,6 +145,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         let width = UserDefaults.standard.double(forKey: "sidebarWidth")
         DispatchQueue.main.async { [weak self] in
             self?.splitView.setPosition(width >= 140 ? width : 230, ofDividerAt: 0)
+            self?.positionPreviewDivider()
         }
         fileList.focus()
         sidebar.reveal(currentURL)
@@ -174,48 +183,98 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
     }
 
     func splitViewDidResizeSubviews(_ notification: Notification) {
-        guard didInitialLayout, let side = splitView.arrangedSubviews.first, !side.isHidden,
-              NSApp.currentEvent?.type == .leftMouseDragged else { return }
-        UserDefaults.standard.set(Double(side.frame.width), forKey: "sidebarWidth")
+        guard didInitialLayout, NSApp.currentEvent?.type == .leftMouseDragged else { return }
+        if !sidebar.view.isHidden {
+            UserDefaults.standard.set(Double(sidebar.view.frame.width), forKey: "sidebarWidth")
+        }
+        if !previewPane.isHidden {
+            UserDefaults.standard.set(Double(previewPane.frame.width), forKey: "previewWidth")
+        }
     }
 
     func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposed: CGFloat, ofSubviewAt index: Int) -> CGFloat {
-        140
+        index == 0 ? 140 : max(splitView.bounds.width - 700, sidebar.view.isHidden ? 300 : sidebar.view.frame.maxX + 300)
     }
 
     func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposed: CGFloat, ofSubviewAt index: Int) -> CGFloat {
-        min(500, splitView.bounds.width - 300)
+        index == 0 ? min(500, splitView.bounds.width - 300) : splitView.bounds.width - 200
+    }
+
+    private func positionPreviewDivider() {
+        guard !previewPane.isHidden else { return }
+        let width = UserDefaults.standard.double(forKey: "previewWidth")
+        splitView.setPosition(splitView.bounds.width - (width >= 200 ? width : 320), ofDividerAt: 1)
     }
 
     // MARK: Navigation
 
-    func navigate(to url: URL, recordHistory: Bool = true) {
+    func navigate(to url: URL, recordHistory: Bool = true, select: [URL]? = nil) {
         var target = url.standardizedFileURL
         if let resolved = try? URL(resolvingAliasFileAt: target), resolved != target { target = resolved.standardizedFileURL }
         if isSearching { endSearch(reload: false) }
-        let previous = currentURL
-        guard target != currentURL || !recordHistory else {
-            reloadDirectory(keepSelection: true); return
+        let from = pendingURL ?? currentURL
+        guard target != from || !recordHistory else {
+            reloadDirectory(select: select, keepSelection: select == nil); return
         }
         // Beim Hochgehen den Ordner markieren, aus dem man kommt (wie im Explorer).
-        let selectPrevious = previous.deletingLastPathComponent().standardizedFileURL == target ? [previous] : nil
-        guard loadDirectory(target, select: selectPrevious) else { return }
-        if recordHistory {
-            backStack.append(previous)
-            forwardStack.removeAll()
+        let selection = select ?? (from.deletingLastPathComponent().standardizedFileURL == target ? [from] : nil)
+        transition(to: target, select: selection) {
+            if recordHistory {
+                self.backStack.append(from)
+                self.forwardStack.removeAll()
+            }
         }
     }
 
-    /// Lädt einen Ordner. Gibt false zurück, wenn er nicht gelesen werden kann.
-    @discardableResult
-    private func loadDirectory(_ url: URL, select: [URL]? = nil, keepSelection: Bool = false) -> Bool {
-        let items: [FileItem]
-        do {
-            items = try FileItem.load(directory: url, showHidden: Preferences.showHidden)
-        } catch {
-            showAccessError(url, error)
-            return false
+    /// Wechselt den Ordner. Der Verlauf wird sofort angepasst und bei einem Ladefehler zurückgesetzt.
+    private func transition(to url: URL, select: [URL]?, history: () -> Void) {
+        let snapshot = (backStack, forwardStack)
+        history()
+        pendingURL = url
+        updateNavButtons()
+        loadDirectory(url, select: select) { [weak self] ok in
+            guard let self else { return }
+            if !ok { (self.backStack, self.forwardStack) = snapshot }
+            self.pendingURL = nil
+            self.updateNavButtons()
         }
+    }
+
+    /// Lädt einen Ordner im Hintergrund. `completion` meldet Erfolg; überholte Ladevorgänge melden nichts.
+    private func loadDirectory(_ url: URL, select: [URL]? = nil, keepSelection: Bool = false,
+                               initial: Bool = false, completion: ((Bool) -> Void)? = nil) {
+        loadGeneration += 1
+        let generation = loadGeneration
+        let showHidden = Preferences.showHidden
+        let isNewFolder = url != currentURL || initial
+        if isNewFolder {
+            isLoading = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                guard let self, self.loadGeneration == generation, self.isLoading else { return }
+                self.statusBar.setActivity("„\(Format.displayName(url))“ wird geladen …")
+            }
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try FileItem.load(directory: url, showHidden: showHidden) }
+            DispatchQueue.main.async {
+                guard let self, generation == self.loadGeneration else { return }
+                if isNewFolder {
+                    self.isLoading = false
+                    self.statusBar.setActivity(nil)
+                }
+                switch result {
+                case .failure(let error):
+                    if isNewFolder { self.showAccessError(url, error) }
+                    completion?(false)
+                case .success(let items):
+                    self.apply(url, items: items, select: select, keepSelection: keepSelection)
+                    completion?(true)
+                }
+            }
+        }
+    }
+
+    private func apply(_ url: URL, items: [FileItem], select: [URL]?, keepSelection: Bool) {
         if url != currentURL {
             FolderSizeCalculator.shared.cancelAll()
             searchField.stringValue = ""
@@ -231,10 +290,9 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         if isViewLoaded, view.window != nil { sidebar.reveal(url) }
         watcher.watch(url) { [weak self] in self?.directoryChangedOnDisk() }
         selectionChanged()
-        return true
     }
 
-    func reloadDirectory(select: [URL]? = nil, keepSelection: Bool = false) {
+    func reloadDirectory(select: [URL]? = nil, keepSelection: Bool = false, completion: (() -> Void)? = nil) {
         guard !isSearching else { return }
         if !FileManager.default.fileExists(atPath: currentURL.path) {
             // Ordner wurde gelöscht oder umbenannt: zum nächsten existierenden Elternordner.
@@ -243,7 +301,9 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
             navigate(to: u, recordHistory: false)
             return
         }
-        loadDirectory(currentURL, select: select, keepSelection: select == nil ? keepSelection : false)
+        loadDirectory(currentURL, select: select, keepSelection: select == nil ? keepSelection : false) { ok in
+            if ok { completion?() }
+        }
     }
 
     private func directoryChangedOnDisk() {
@@ -277,7 +337,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
     private func updateNavButtons() {
         backButton?.isEnabled = !backStack.isEmpty
         forwardButton?.isEnabled = !forwardStack.isEmpty
-        upButton?.isEnabled = currentURL.path != "/"
+        upButton?.isEnabled = (pendingURL ?? currentURL).path != "/"
     }
 
     private func preferencesChanged() {
@@ -288,6 +348,12 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
                 let width = UserDefaults.standard.double(forKey: "sidebarWidth")
                 splitView.setPosition(width >= 140 ? width : 230, ofDividerAt: 0)
             }
+        }
+        if previewPane.isHidden == Preferences.showPreviewPane {
+            previewPane.isHidden = !Preferences.showPreviewPane
+            splitView.adjustSubviews()
+            positionPreviewDivider()
+            if Preferences.showPreviewPane { previewPane.show(fileList.selectedItems) } else { previewPane.clear() }
         }
         sidebar.reload()
         if !Preferences.computeFolderSizes { FolderSizeCalculator.shared.cancelAll() }
@@ -309,6 +375,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         }
         statusBar.setInfo(text)
         updateCommandState()
+        if !previewPane.isHidden { previewPane.show(sel) }
     }
 
     private func updateCommandState() {
@@ -326,7 +393,6 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         guard !op.isEmpty else { return false }
         let sources = DropHelper.urls(from: info)
         FileOps.transfer(sources, into: dir, move: op == .move, window: view.window,
-                         progress: { [weak self] in self?.statusBar.setActivity($0) },
                          completion: { [weak self] done in
                              guard let self else { return }
                              if dir.pathKey == self.currentURL.pathKey { self.reloadDirectory(select: done) }
@@ -477,8 +543,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         guard let item = fileList.selectedItems.first else { return }
         let target = item.url
         searchField.stringValue = ""
-        navigate(to: target.deletingLastPathComponent())
-        fileList.select([target])
+        navigate(to: target.deletingLastPathComponent(), select: [target])
     }
 
     @objc func cut(_ sender: Any?) {
@@ -501,7 +566,6 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         guard !sources.isEmpty else { NSSound.beep(); return }
         let move = clip.isCut
         FileOps.transfer(sources, into: target, move: move, window: view.window,
-                         progress: { [weak self] in self?.statusBar.setActivity($0) },
                          completion: { [weak self] done in
                              if move { clip.finishCut() }
                              guard let self else { return }
@@ -518,12 +582,14 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
     @objc func moveToTrash(_ sender: Any?) {
         let urls = fileList.selectedURLs
         guard !urls.isEmpty else { return }
-        FileOps.trash(urls, window: view.window)
-        if isSearching {
-            let removed = Set(urls)
-            fileList.setItems(fileList.items.filter { !removed.contains($0.url) })
-        } else {
-            reloadDirectory(keepSelection: true)
+        FileOps.trash(urls, window: view.window) { [weak self] in
+            guard let self else { return }
+            if self.isSearching {
+                let removed = Set(urls)
+                self.fileList.setItems(self.fileList.items.filter { !removed.contains($0.url) })
+            } else {
+                self.reloadDirectory(keepSelection: true)
+            }
         }
     }
 
@@ -537,14 +603,12 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
 
     @objc func newFolder(_ sender: Any?) {
         guard !isSearching, let url = FileOps.newFolder(in: currentURL, window: view.window) else { return }
-        reloadDirectory(select: [url])
-        fileList.beginRename(url)
+        reloadDirectory(select: [url]) { [weak self] in self?.fileList.beginRename(url) }
     }
 
     @objc func newTextFile(_ sender: Any?) {
         guard !isSearching, let url = FileOps.newTextFile(in: currentURL, window: view.window) else { return }
-        reloadDirectory(select: [url])
-        fileList.beginRename(url)
+        reloadDirectory(select: [url]) { [weak self] in self?.fileList.beginRename(url) }
     }
 
     @objc func share(_ sender: Any?) {
@@ -599,26 +663,27 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
 
     @objc func goBack(_ sender: Any?) {
         if isSearching { endSearch(reload: true); searchField.stringValue = ""; return }
-        guard let url = backStack.popLast() else { return }
-        let from = currentURL
-        if loadDirectory(url, select: from.deletingLastPathComponent() == url ? [from] : nil) {
-            forwardStack.append(from)
-        } else {
-            backStack.append(url)
+        guard let url = backStack.last else { return }
+        let from = pendingURL ?? currentURL
+        transition(to: url, select: from.deletingLastPathComponent() == url ? [from] : nil) {
+            self.backStack.removeLast()
+            self.forwardStack.append(from)
         }
-        updateNavButtons()
     }
 
     @objc func goForward(_ sender: Any?) {
-        guard let url = forwardStack.popLast() else { return }
-        let from = currentURL
-        if loadDirectory(url) { backStack.append(from) } else { forwardStack.append(url) }
-        updateNavButtons()
+        guard let url = forwardStack.last else { return }
+        let from = pendingURL ?? currentURL
+        transition(to: url, select: nil) {
+            self.forwardStack.removeLast()
+            self.backStack.append(from)
+        }
     }
 
     @objc func goUp(_ sender: Any?) {
-        guard currentURL.path != "/" else { return }
-        navigate(to: currentURL.deletingLastPathComponent())
+        let base = pendingURL ?? currentURL
+        guard base.path != "/" else { return }
+        navigate(to: base.deletingLastPathComponent())
     }
 
     @objc func goToPlace(_ sender: Any?) {
@@ -627,6 +692,59 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
     }
 
     @objc func toggleHidden(_ sender: Any?) { Preferences.showHidden.toggle() }
+    @objc func togglePreviewPane(_ sender: Any?) { Preferences.showPreviewPane.toggle() }
+
+    // MARK: Kopieren/Verschieben nach, ZIP
+
+    @objc func copyTo(_ sender: Any?) { transferTo(move: false) }
+    @objc func moveTo(_ sender: Any?) { transferTo(move: true) }
+
+    private func transferTo(move: Bool) {
+        let urls = fileList.selectedURLs
+        guard !urls.isEmpty, let window = view.window else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.directoryURL = currentURL
+        panel.prompt = move ? "Verschieben" : "Kopieren"
+        panel.message = "\(Format.elements(urls.count)) \(move ? "verschieben" : "kopieren") nach:"
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let dir = panel.url, let self else { return }
+            FileOps.transfer(urls, into: dir, move: move, window: window) { [weak self] _ in
+                self?.reloadDirectory(keepSelection: true)
+            }
+        }
+    }
+
+    @objc func compressSelection(_ sender: Any?) {
+        let urls = fileList.selectedURLs
+        guard !urls.isEmpty else { return }
+        FileOps.compress(urls, window: view.window) { [weak self] zip in
+            guard let self, let zip else { return }
+            self.reloadDirectory(select: [zip]) { [weak self] in self?.fileList.beginRename(zip) }
+        }
+    }
+
+    @objc func extractSelection(_ sender: Any?) {
+        let zips = fileList.selectedURLs.filter { $0.pathExtension.lowercased() == "zip" }
+        for zip in zips {
+            FileOps.extract(zip, window: view.window) { [weak self] folder in
+                guard let self, let folder else { return }
+                self.reloadDirectory(select: [folder])
+            }
+        }
+    }
+
+    @objc func undoFileOperation(_ sender: Any?) {
+        guard FileUndoManager.shared.canUndo else { NSSound.beep(); return }
+        FileUndoManager.shared.undo()
+    }
+
+    @objc func redoFileOperation(_ sender: Any?) {
+        guard FileUndoManager.shared.canRedo else { NSSound.beep(); return }
+        FileUndoManager.shared.redo()
+    }
     @objc func toggleFolderSizes(_ sender: Any?) { Preferences.computeFolderSizes.toggle() }
     @objc func toggleSidebar(_ sender: Any?) { Preferences.showSidebar.toggle() }
 
@@ -676,6 +794,13 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
             return count > 0
         case #selector(renameSelection(_:)):
             return count == 1
+        case #selector(copyTo(_:)), #selector(moveTo(_:)), #selector(compressSelection(_:)):
+            return count > 0
+        case #selector(extractSelection(_:)):
+            return fileList.selectedURLs.contains { $0.pathExtension.lowercased() == "zip" }
+        case #selector(togglePreviewPane(_:)):
+            item.state = Preferences.showPreviewPane ? .on : .off
+            return true
         case #selector(paste(_:)):
             return FileClipboard.shared.canPaste && (!isSearching || item.representedObject != nil)
         case #selector(newFolder(_:)), #selector(newTextFile(_:)):

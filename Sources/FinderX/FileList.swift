@@ -32,7 +32,7 @@ enum FileColumn: String, CaseIterable {
 /// Detailansicht der Dateien (Name, Änderungsdatum, Typ, Größe).
 final class FileListController: NSViewController, NSTableViewDataSource, NSTableViewDelegate,
                                 NSMenuDelegate, NSTextFieldDelegate,
-                                NSCollectionViewDataSource, NSCollectionViewDelegate,
+                                NSCollectionViewDataSource, NSCollectionViewDelegateFlowLayout,
                                 QLPreviewPanelDataSource, QLPreviewPanelDelegate {
     weak var browser: BrowserViewController?
     let table = FileTableView()
@@ -117,6 +117,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         collection.delegate = self
         collection.controller = self
         collection.register(FileIconItem.self, forItemWithIdentifier: FileIconItem.identifier)
+        collection.register(FileRowItem.self, forItemWithIdentifier: FileRowItem.identifier)
         collection.registerForDraggedTypes([.fileURL])
         collection.setDraggingSourceOperationMask([.copy, .move, .link], forLocal: false)
         collection.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
@@ -217,10 +218,18 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
                 guard let self, let item else { return }
                 item.folderSize = size
                 // Zelle direkt aktualisieren statt die Zeile neu zu laden (würde ein laufendes Umbenennen abbrechen).
-                if let row = self.items.firstIndex(where: { $0 === item }),
-                   let cell = self.table.view(atColumn: self.table.column(withIdentifier: FileColumn.size.identifier),
-                                              row: row, makeIfNecessary: false) as? NSTableCellView {
-                    cell.textField?.stringValue = Format.size(size)
+                if let row = self.items.firstIndex(where: { $0 === item }) {
+                    if self.mode == .details {
+                        if row < self.table.numberOfRows,
+                           let cell = self.table.view(atColumn: self.table.column(withIdentifier: FileColumn.size.identifier),
+                                                      row: row, makeIfNecessary: false) as? NSTableCellView {
+                            cell.textField?.stringValue = Format.size(size)
+                        }
+                    } else if !self.mode.isGrid, !self.isRenaming, row < self.collection.numberOfItems(inSection: 0),
+                              let cell = self.collection.item(at: IndexPath(item: row, section: 0)) as? FileRowItem {
+                        cell.configure(item, mode: self.mode, dimmed: self.isDimmed(item),
+                                       scale: self.view.window?.backingScaleFactor ?? 2)
+                    }
                 }
                 if self.selectedIndexes.contains(where: { $0 < self.items.count && self.items[$0] === item }) {
                     self.browser?.selectionChanged()
@@ -303,7 +312,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     func refreshCutState() {
         if mode != .details {
             for ip in collection.indexPathsForVisibleItems() where ip.item < items.count {
-                (collection.item(at: ip) as? FileIconItem)?.setDimmed(isDimmed(items[ip.item]))
+                collection.item(at: ip)?.view.alphaValue = isDimmed(items[ip.item]) ? 0.5 : 1
             }
             return
         }
@@ -360,7 +369,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             return (table.view(atColumn: nameCol, row: row, makeIfNecessary: true) as? NSTableCellView)?.textField
         }
         collection.layoutSubtreeIfNeeded()
-        guard let item = collection.item(at: IndexPath(item: row, section: 0)) as? FileIconItem,
+        guard let item = collection.item(at: IndexPath(item: row, section: 0)),
               let field = item.textField else { return nil }
         field.delegate = self
         return field
@@ -560,6 +569,14 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
                 add("Einfügen in Ordner", #selector(BrowserViewController.paste(_:)), "doc.on.clipboard", object: sel[0].url)
             }
             menu.addItem(.separator())
+            add("Kopieren nach …", #selector(BrowserViewController.copyTo(_:)), "doc.on.doc")
+            add("Verschieben nach …", #selector(BrowserViewController.moveTo(_:)), "folder")
+            menu.addItem(.separator())
+            add("Komprimieren (ZIP)", #selector(BrowserViewController.compressSelection(_:)), "doc.zipper")
+            if sel.contains(where: { $0.url.pathExtension.lowercased() == "zip" }) {
+                add("Alle extrahieren …", #selector(BrowserViewController.extractSelection(_:)), "arrow.up.bin")
+            }
+            menu.addItem(.separator())
             add("Umbenennen", #selector(BrowserViewController.renameSelection(_:)), "character.cursor.ibeam")
             add("Löschen", #selector(BrowserViewController.moveToTrash(_:)), "trash")
             add("Teilen …", #selector(BrowserViewController.share(_:)), "square.and.arrow.up")
@@ -663,8 +680,14 @@ extension FileListController {
         tableScroll.isHidden = newMode != .details
         collectionScroll.isHidden = newMode == .details
         if newMode != .details {
-            flowLayout.itemSize = newMode.itemSize
+            let horizontal = newMode == .list // "Liste" läuft spaltenweise von oben nach unten
+            flowLayout.scrollDirection = horizontal ? .horizontal : .vertical
+            flowLayout.minimumInteritemSpacing = newMode.isGrid ? 4 : 2
+            flowLayout.minimumLineSpacing = newMode.isGrid ? 6 : (horizontal ? 12 : 2)
+            collectionScroll.hasHorizontalScroller = horizontal
+            collectionScroll.hasVerticalScroller = !horizontal
             collection.reloadData()
+            collection.collectionViewLayout?.invalidateLayout()
         } else {
             table.reloadData()
         }
@@ -685,13 +708,27 @@ extension FileListController {
 
     func collectionView(_ collectionView: NSCollectionView,
                         itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
-        let cell = collectionView.makeItem(withIdentifier: FileIconItem.identifier, for: indexPath)
-        if let cell = cell as? FileIconItem, indexPath.item < items.count {
-            let item = items[indexPath.item]
-            cell.configure(item, iconSize: mode.iconSize, dimmed: isDimmedItem(item),
-                           scale: view.window?.backingScaleFactor ?? 2)
+        let scale = view.window?.backingScaleFactor ?? 2
+        guard indexPath.item < items.count else {
+            return collectionView.makeItem(withIdentifier: FileIconItem.identifier, for: indexPath)
         }
+        let item = items[indexPath.item]
+        if mode.isGrid {
+            let cell = collectionView.makeItem(withIdentifier: FileIconItem.identifier, for: indexPath)
+            (cell as? FileIconItem)?.configure(item, iconSize: mode.iconSize, dimmed: isDimmedItem(item), scale: scale)
+            return cell
+        }
+        let cell = collectionView.makeItem(withIdentifier: FileRowItem.identifier, for: indexPath)
+        (cell as? FileRowItem)?.configure(item, mode: mode, dimmed: isDimmedItem(item), scale: scale)
         return cell
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, layout collectionViewLayout: NSCollectionViewLayout,
+                        sizeForItemAt indexPath: IndexPath) -> NSSize {
+        if mode == .content {
+            return NSSize(width: max(320, collectionView.bounds.width - 20), height: mode.itemSize.height)
+        }
+        return mode.itemSize
     }
 
     private func isDimmedItem(_ item: FileItem) -> Bool {

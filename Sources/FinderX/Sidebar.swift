@@ -7,6 +7,7 @@ final class SidebarNode {
     let isHeader: Bool
     let expandable: Bool
     let isPinned: Bool
+    var isVolume = false
     private var loadedChildren: [SidebarNode]?
     private let fixedChildren: (() -> [SidebarNode])?
 
@@ -118,6 +119,19 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         ])
         view = effect
         buildRoots()
+        let wnc = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
+            wnc.addObserver(self, selector: #selector(volumesChanged(_:)), name: name, object: nil)
+        }
+    }
+
+    @objc private func volumesChanged(_ note: Notification) {
+        reload()
+        browser?.reloadDirectory(keepSelection: true) // falls der aktuelle Ordner auf dem Laufwerk lag
+    }
+
+    deinit {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
 
     func buildRoots() {
@@ -139,7 +153,11 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
             var nodes = [SidebarNode(url: home, expandable: true)]
             let volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: [.volumeNameKey],
                                                                 options: [.skipHiddenVolumes]) ?? []
-            nodes += volumes.map { SidebarNode(url: $0, expandable: true) }
+            nodes += volumes.map { url in
+                let node = SidebarNode(url: url, expandable: true)
+                node.isVolume = true
+                return node
+            }
             return nodes
         }
         roots = [quick, mac]
@@ -279,6 +297,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
             cell.textField?.stringValue = node.title
             return cell
         }
+        if node.isVolume, let url = node.url { return volumeCell(node, url: url) }
         let id = NSUserInterfaceItemIdentifier("FolderCell")
         let cell = outlineView.makeView(withIdentifier: id, owner: self) as? NSTableCellView ?? {
             let c = NSTableCellView()
@@ -351,6 +370,10 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         add("Im Terminal öffnen", #selector(menuTerminal(_:)))
         add("Als Pfad kopieren", #selector(menuCopyPath(_:)))
         add("Im Finder zeigen", #selector(menuFinder(_:)))
+        if node.isVolume, VolumeInfo(url).isEjectable {
+            menu.addItem(.separator())
+            add("Auswerfen", #selector(menuEject(_:)))
+        }
     }
 
     @objc private func menuOpen(_ s: Any?) { if let u = menuNode?.url { browser?.navigate(to: u) } }
@@ -362,6 +385,46 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
     @objc private func menuTerminal(_ s: Any?) { if let u = menuNode?.url { Actions.openInTerminal(u) } }
     @objc private func menuCopyPath(_ s: Any?) { if let u = menuNode?.url { Actions.copyPaths([u]) } }
     @objc private func menuFinder(_ s: Any?) { if let u = menuNode?.url { Actions.revealInFinder([u]) } }
+    @objc private func menuEject(_ s: Any?) { if let u = menuNode?.url { Self.eject(u, window: view.window) } }
+
+    // MARK: Laufwerke
+
+    /// Zeile für ein Laufwerk: Name, freier Speicher und ggf. Auswerfen-Knopf.
+    private func volumeCell(_ node: SidebarNode, url: URL) -> NSView {
+        let id = NSUserInterfaceItemIdentifier("VolumeCell")
+        let cell = outline.makeView(withIdentifier: id, owner: self) as? VolumeCellView ?? {
+            let c = VolumeCellView()
+            c.identifier = id
+            c.eject.target = self
+            c.eject.action = #selector(ejectClicked(_:))
+            return c
+        }()
+        let info = VolumeInfo(url)
+        cell.textField?.stringValue = node.title
+        cell.imageView?.image = node.icon
+        cell.free.stringValue = info.free.map { Format.size($0) + " frei" } ?? ""
+        cell.toolTip = info.summary
+        cell.eject.isHidden = !info.isEjectable
+        cell.volumeURL = url
+        return cell
+    }
+
+    @objc private func ejectClicked(_ sender: NSButton) {
+        guard let cell = sender.superview as? VolumeCellView, let url = cell.volumeURL else { return }
+        Self.eject(url, window: view.window)
+    }
+
+    static func eject(_ url: URL, window: NSWindow?) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try NSWorkspace.shared.unmountAndEjectDevice(at: url)
+            } catch {
+                DispatchQueue.main.async {
+                    FileOps.showError("„\(Format.displayName(url))“ konnte nicht ausgeworfen werden: \(error.localizedDescription)\n\nMöglicherweise wird noch eine Datei darauf verwendet.", window: window)
+                }
+            }
+        }
+    }
 
     var isNavigationSuppressed: Bool { suppressNavigation }
 }
@@ -384,4 +447,72 @@ final class SidebarOutlineView: NSOutlineView {
         if event.keyCode == 96 { sidebar?.reload(); return }
         super.keyDown(with: event)
     }
+}
+
+/// Kapazität und Eigenschaften eines Laufwerks.
+struct VolumeInfo {
+    let free: Int64?
+    let total: Int64?
+    let isEjectable: Bool
+
+    init(_ url: URL) {
+        let v = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey,
+                                                  .volumeIsEjectableKey, .volumeIsRemovableKey, .volumeIsInternalKey])
+        free = v?.volumeAvailableCapacityForImportantUsage
+        total = v?.volumeTotalCapacity.map(Int64.init)
+        isEjectable = url.path != "/" && (v?.volumeIsEjectable == true || v?.volumeIsRemovable == true || v?.volumeIsInternal == false)
+    }
+
+    var summary: String {
+        guard let free, let total else { return "" }
+        return "\(Format.size(free)) frei von \(Format.size(total))"
+    }
+}
+
+final class VolumeCellView: NSTableCellView {
+    let free = NSTextField(labelWithString: "")
+    let eject = NSButton(image: NSImage(systemSymbolName: "eject", accessibilityDescription: "Auswerfen")!,
+                         target: nil, action: nil)
+    var volumeURL: URL?
+
+    init() {
+        super.init(frame: .zero)
+        let img = NSImageView()
+        let t = NSTextField(labelWithString: "")
+        t.lineBreakMode = .byTruncatingTail
+        // Der Name hat Vorrang; der freie Speicher wird bei schmalem Navigationsbereich zuerst gekürzt.
+        t.setContentCompressionResistancePriority(.init(760), for: .horizontal)
+        free.font = .systemFont(ofSize: 10)
+        free.textColor = .secondaryLabelColor
+        free.lineBreakMode = .byTruncatingHead
+        free.setContentCompressionResistancePriority(.init(250), for: .horizontal)
+        eject.isBordered = false
+        eject.bezelStyle = .inline
+        eject.symbolConfiguration = .init(pointSize: 11, weight: .medium)
+        eject.contentTintColor = .secondaryLabelColor
+        eject.toolTip = "Auswerfen"
+        for v in [img, t, free, eject] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(v)
+        }
+        imageView = img
+        textField = t
+        NSLayoutConstraint.activate([
+            img.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            img.centerYAnchor.constraint(equalTo: centerYAnchor),
+            img.widthAnchor.constraint(equalToConstant: 16),
+            img.heightAnchor.constraint(equalToConstant: 16),
+            t.leadingAnchor.constraint(equalTo: img.trailingAnchor, constant: 6),
+            t.centerYAnchor.constraint(equalTo: centerYAnchor),
+            free.leadingAnchor.constraint(greaterThanOrEqualTo: t.trailingAnchor, constant: 6),
+            free.centerYAnchor.constraint(equalTo: centerYAnchor),
+            eject.leadingAnchor.constraint(equalTo: free.trailingAnchor, constant: 4),
+            eject.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            eject.centerYAnchor.constraint(equalTo: centerYAnchor),
+            eject.widthAnchor.constraint(equalToConstant: 16),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
 }

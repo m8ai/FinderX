@@ -27,16 +27,29 @@ Voraussetzung: macOS 14 oder neuer.
 
 Benötigt die Xcode Command Line Tools (Swift 5.10 oder neuer).
 
+GitHub Actions baut bei jedem Push die App und stellt die DMG als Artefakt bereit.
+Ein neues Release mit DMG entsteht automatisch durch einen Versions-Tag:
+
+```bash
+git tag v0.2 && git push origin v0.2
+```
+
 Das App-Icon wird von `Resources/make-icon.swift` gezeichnet. Nach Änderungen neu erzeugen:
 
 ```bash
 swift Resources/make-icon.swift Resources && iconutil -c icns Resources/AppIcon.iconset -o Resources/AppIcon.icns && rm -rf Resources/AppIcon.iconset
 ```
 
-## Ansichten
+## Funktionen
 
-Details sowie mittelgroße, große und extra große Symbole (mit Vorschaubildern für Bilder, PDFs, Videos usw.).
-Jeder Ordner merkt sich seine Ansicht. Ordner, die du noch nie geöffnet hast, bekommen die zuletzt gewählte.
+- **Ansichten:** extra große, große und mittelgroße Symbole (mit Vorschaubildern), Liste, Details, Kacheln, Inhalt.
+  Jeder Ordner merkt sich seine Ansicht; neue Ordner bekommen die zuletzt gewählte.
+- **Vorschaufenster** rechts (Alt+P) mit Dateiinhalt und Eckdaten.
+- **Kopieren/Verschieben** mit Fortschrittsfenster (Prozent, Restzeit, Abbrechen), auch „Kopieren nach …“ / „Verschieben nach …“.
+- **Rückgängig/Wiederholen** (Strg+Z / Strg+Y bzw. ⌘Z / ⇧⌘Z) für Umbenennen, Verschieben, Kopieren, Löschen, Neu, ZIP.
+- **ZIP:** Komprimieren und „Alle extrahieren“ im Kontextmenü.
+- **Laufwerke** im Navigationsbereich mit freiem Speicher und Auswerfen-Knopf.
+- Ordner werden im Hintergrund geladen, Löschen läuft im Hintergrund: Die Oberfläche friert nicht ein.
 
 ## Tastenkürzel (Windows-Logik)
 
@@ -60,8 +73,10 @@ Jeder Ordner merkt sich seine Ansicht. Ordner, die du noch nie geöffnet hast, b
 | Mittelklick / ⌘-Klick auf Ordner | In neuem Tab öffnen |
 | Leertaste | Quick-Look-Vorschau |
 | ⌘⇧. | Ausgeblendete Dateien ein/aus |
-| ⌘1 / ⌘2 / ⌘3 / ⌘4 | Extra große / große / mittelgroße Symbole / Details |
-| Strg+Umschalt+1 / 2 / 3 / 6 | dasselbe mit Windows-Kürzeln |
+| ⌘1 … ⌘7 | Extra groß, groß, mittel, Liste, Details, Kacheln, Inhalt |
+| Strg+Umschalt+1/2/3/5/6/7/8 | dieselben Ansichten mit Windows-Kürzeln |
+| Alt+P | Vorschaufenster ein/aus |
+| Strg+Z / Strg+Y | Rückgängig / Wiederholen |
 | Strg oder ⌘ + Mausrad | Symbole größer/kleiner |
 
 Auf MacBook-Tastaturen brauchen F-Tasten ggf. die fn-Taste.

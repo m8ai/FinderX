@@ -181,6 +181,8 @@ final class CommandBar: NSView {
         m.addItem(.separator())
         m.addItem(item("Navigationsbereich", "sidebar.left", #selector(BrowserViewController.toggleSidebar(_:)),
                        state: Preferences.showSidebar))
+        m.addItem(item("Vorschaufenster (Alt+P)", "sidebar.right", #selector(BrowserViewController.togglePreviewPane(_:)),
+                       state: Preferences.showPreviewPane))
         m.addItem(item("Ausgeblendete Elemente", "eye.slash", #selector(BrowserViewController.toggleHidden(_:)),
                        state: Preferences.showHidden))
         m.addItem(item("Ordnergrößen berechnen", "scalemass", #selector(BrowserViewController.toggleFolderSizes(_:)),
@@ -196,6 +198,11 @@ final class CommandBar: NSView {
         m.addItem(item("Alles auswählen", "checkmark.circle", #selector(BrowserViewController.selectAll(_:))))
         m.addItem(item("Auswahl aufheben", "circle", #selector(BrowserViewController.selectNone(_:))))
         m.addItem(item("Auswahl umkehren", "circle.lefthalf.filled", #selector(BrowserViewController.invertSelection(_:))))
+        m.addItem(.separator())
+        m.addItem(item("Kopieren nach …", "doc.on.doc", #selector(BrowserViewController.copyTo(_:))))
+        m.addItem(item("Verschieben nach …", "folder", #selector(BrowserViewController.moveTo(_:))))
+        m.addItem(item("Komprimieren (ZIP)", "doc.zipper", #selector(BrowserViewController.compressSelection(_:))))
+        m.addItem(item("Alle extrahieren", "arrow.up.bin", #selector(BrowserViewController.extractSelection(_:))))
         m.addItem(.separator())
         m.addItem(item("Als Pfad kopieren", "link", #selector(BrowserViewController.copyPath(_:))))
         m.addItem(item("Im Finder zeigen", "macwindow", #selector(BrowserViewController.revealInFinder(_:))))
