@@ -1,0 +1,251 @@
+import AppKit
+
+/// Flacher Knopf mit Hover-Hintergrund, wie die Schaltflächen im Windows-11-Explorer.
+class HoverButton: NSButton {
+    private var hovering = false { didSet { updateBackground() } }
+    private var tracking: NSTrackingArea?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        isBordered = false
+        wantsLayer = true
+        layer?.cornerRadius = 5
+        setButtonType(.momentaryChange)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let t = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                               owner: self, userInfo: nil)
+        addTrackingArea(t)
+        tracking = t
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = isEnabled }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+
+    override var isEnabled: Bool {
+        didSet { if !isEnabled { hovering = false } }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateBackground()
+    }
+
+    private func updateBackground() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = hovering
+                ? NSColor.labelColor.withAlphaComponent(0.08).cgColor
+                : NSColor.clear.cgColor
+        }
+    }
+}
+
+/// Menüband (Befehlsleiste) im Stil von Windows 11.
+final class CommandBar: NSView {
+    private weak var browser: BrowserViewController?
+    private var selectionButtons: [NSButton] = []
+    private var singleSelectionButtons: [NSButton] = []
+    private var pasteButton: NSButton!
+
+    init(browser: BrowserViewController) {
+        self.browser = browser
+        super.init(frame: .zero)
+
+        let stack = NSStackView()
+        stack.orientation = .horizontal
+        stack.spacing = 2
+        stack.alignment = .centerY
+        stack.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
+        ])
+
+        stack.addArrangedSubview(menuButton("Neu", "plus.circle", #selector(showNewMenu(_:))))
+        stack.addArrangedSubview(separator())
+
+        let cut = button("Ausschneiden", "scissors", #selector(BrowserViewController.cut(_:)))
+        let copy = button("Kopieren", "doc.on.doc", #selector(BrowserViewController.copy(_:)))
+        pasteButton = button("Einfügen", "doc.on.clipboard", #selector(BrowserViewController.paste(_:)))
+        let rename = button("Umbenennen", "character.cursor.ibeam", #selector(BrowserViewController.renameSelection(_:)))
+        let share = button("Teilen", "square.and.arrow.up", #selector(BrowserViewController.share(_:)))
+        let delete = button("Löschen", "trash", #selector(BrowserViewController.moveToTrash(_:)))
+        [cut, copy, pasteButton, rename, share, delete].forEach(stack.addArrangedSubview)
+        selectionButtons = [cut, copy, share, delete]
+        singleSelectionButtons = [rename]
+
+        stack.addArrangedSubview(separator())
+        stack.addArrangedSubview(menuButton("Sortieren", "arrow.up.arrow.down", #selector(showSortMenu(_:))))
+        stack.addArrangedSubview(menuButton("Anzeigen", "eye", #selector(showViewMenu(_:))))
+        stack.addArrangedSubview(separator())
+        stack.addArrangedSubview(button("Terminal", "terminal", #selector(BrowserViewController.openInTerminal(_:))))
+        stack.addArrangedSubview(button("Eigenschaften", "info.circle", #selector(BrowserViewController.showProperties(_:))))
+        stack.addArrangedSubview(menuButton("Mehr", "ellipsis", #selector(showMoreMenu(_:)), chevron: false))
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func update(selectionCount: Int, canPaste: Bool) {
+        selectionButtons.forEach { $0.isEnabled = selectionCount > 0 }
+        singleSelectionButtons.forEach { $0.isEnabled = selectionCount == 1 }
+        pasteButton.isEnabled = canPaste
+    }
+
+    // MARK: Bausteine
+
+    private func button(_ title: String, _ symbol: String, _ action: Selector) -> NSButton {
+        let b = HoverButton()
+        b.title = title
+        b.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+        b.symbolConfiguration = .init(pointSize: 15, weight: .regular)
+        b.imagePosition = .imageAbove
+        b.font = .systemFont(ofSize: 11)
+        b.target = browser
+        b.action = action
+        b.toolTip = title
+        b.translatesAutoresizingMaskIntoConstraints = false
+        b.heightAnchor.constraint(equalToConstant: 46).isActive = true
+        b.widthAnchor.constraint(greaterThanOrEqualToConstant: 58).isActive = true
+        return b
+    }
+
+    private func menuButton(_ title: String, _ symbol: String, _ action: Selector, chevron: Bool = true) -> NSButton {
+        let b = button(chevron ? title + " ▾" : title, symbol, action)
+        b.target = self
+        return b
+    }
+
+    private func separator() -> NSView {
+        let box = NSBox()
+        box.boxType = .separator
+        box.translatesAutoresizingMaskIntoConstraints = false
+        box.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        box.widthAnchor.constraint(equalToConstant: 9).isActive = true
+        return box
+    }
+
+    private func item(_ title: String, _ symbol: String?, _ action: Selector, state: Bool? = nil,
+                      object: Any? = nil) -> NSMenuItem {
+        let i = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        i.target = browser
+        if let symbol { i.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
+        if let state { i.state = state ? .on : .off }
+        i.representedObject = object
+        return i
+    }
+
+    private func pop(_ menu: NSMenu, under sender: NSView) {
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.isFlipped ? sender.bounds.height + 2 : -2), in: sender)
+    }
+
+    // MARK: Menüs
+
+    @objc private func showNewMenu(_ sender: NSButton) {
+        let m = NSMenu()
+        m.addItem(item("Ordner", "folder", #selector(BrowserViewController.newFolder(_:))))
+        m.addItem(item("Textdokument", "doc.text", #selector(BrowserViewController.newTextFile(_:))))
+        pop(m, under: sender)
+    }
+
+    @objc private func showSortMenu(_ sender: NSButton) {
+        guard let browser else { return }
+        let (key, ascending) = browser.currentSort
+        let m = NSMenu()
+        for col in FileColumn.allCases {
+            m.addItem(item(col.title, nil, #selector(BrowserViewController.sortBy(_:)),
+                           state: col.rawValue == key, object: col.rawValue))
+        }
+        m.addItem(.separator())
+        m.addItem(item("Aufsteigend", nil, #selector(BrowserViewController.sortAscending(_:)), state: ascending))
+        m.addItem(item("Absteigend", nil, #selector(BrowserViewController.sortDescending(_:)), state: !ascending))
+        pop(m, under: sender)
+    }
+
+    @objc private func showViewMenu(_ sender: NSButton) {
+        let m = NSMenu()
+        for mode in ViewMode.allCases {
+            m.addItem(item(mode.title, mode.symbol, #selector(BrowserViewController.setViewMode(_:)),
+                           state: browser?.fileList.mode == mode, object: mode.rawValue))
+        }
+        m.addItem(.separator())
+        m.addItem(item("Navigationsbereich", "sidebar.left", #selector(BrowserViewController.toggleSidebar(_:)),
+                       state: Preferences.showSidebar))
+        m.addItem(item("Ausgeblendete Elemente", "eye.slash", #selector(BrowserViewController.toggleHidden(_:)),
+                       state: Preferences.showHidden))
+        m.addItem(item("Ordnergrößen berechnen", "scalemass", #selector(BrowserViewController.toggleFolderSizes(_:)),
+                       state: Preferences.computeFolderSizes))
+        m.addItem(.separator())
+        m.addItem(item("Vorschau (Leertaste)", "eye", #selector(BrowserViewController.quickLook(_:))))
+        m.addItem(item("Aktualisieren (F5)", "arrow.clockwise", #selector(BrowserViewController.refresh(_:))))
+        pop(m, under: sender)
+    }
+
+    @objc private func showMoreMenu(_ sender: NSButton) {
+        let m = NSMenu()
+        m.addItem(item("Alles auswählen", "checkmark.circle", #selector(BrowserViewController.selectAll(_:))))
+        m.addItem(item("Auswahl aufheben", "circle", #selector(BrowserViewController.selectNone(_:))))
+        m.addItem(item("Auswahl umkehren", "circle.lefthalf.filled", #selector(BrowserViewController.invertSelection(_:))))
+        m.addItem(.separator())
+        m.addItem(item("Als Pfad kopieren", "link", #selector(BrowserViewController.copyPath(_:))))
+        m.addItem(item("Im Finder zeigen", "macwindow", #selector(BrowserViewController.revealInFinder(_:))))
+        m.addItem(item("An Schnellzugriff anheften", "pin", #selector(BrowserViewController.pinToQuickAccess(_:))))
+        m.addItem(.separator())
+        m.addItem(item("Endgültig löschen …", "trash.slash", #selector(BrowserViewController.deletePermanently(_:))))
+        pop(m, under: sender)
+    }
+}
+
+/// Statusleiste unten: Anzahl Elemente, Auswahl, laufende Vorgänge.
+final class StatusBar: NSView {
+    private let left = NSTextField(labelWithString: "")
+    private let right = NSTextField(labelWithString: "")
+    private let spinner = NSProgressIndicator()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        for l in [left, right] {
+            l.font = .systemFont(ofSize: 11)
+            l.textColor = .secondaryLabelColor
+            l.lineBreakMode = .byTruncatingTail
+            l.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(l)
+        }
+        right.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(spinner)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 24),
+            left.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            left.centerYAnchor.constraint(equalTo: centerYAnchor),
+            spinner.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            spinner.centerYAnchor.constraint(equalTo: centerYAnchor),
+            right.trailingAnchor.constraint(equalTo: spinner.leadingAnchor, constant: -6),
+            right.centerYAnchor.constraint(equalTo: centerYAnchor),
+            right.leadingAnchor.constraint(greaterThanOrEqualTo: left.trailingAnchor, constant: 12),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func setInfo(_ text: String) { left.stringValue = text }
+
+    func setActivity(_ text: String?) {
+        right.stringValue = text ?? ""
+        if text == nil { spinner.stopAnimation(nil) } else { spinner.startAnimation(nil) }
+    }
+}

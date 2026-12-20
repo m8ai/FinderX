@@ -1,0 +1,74 @@
+import AppKit
+
+@main
+@MainActor
+struct FinderXMain {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.regular)
+        withExtendedLifetime(delegate) {
+            app.run()
+        }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var pendingOpenURLs: [URL] = []
+    private var didLaunch = false
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.mainMenu = MainMenu.build()
+        NSWindow.allowsAutomaticWindowTabbing = true
+        didLaunch = true
+        if pendingOpenURLs.isEmpty {
+            WindowManager.shared.newWindow(url: nil)
+        } else {
+            openURLs(pendingOpenURLs)
+            pendingOpenURLs = []
+        }
+        NSApp.activate()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { WindowManager.shared.newWindow(url: nil) }
+        return true
+    }
+
+    /// Ordner, die aufs Dock-Symbol gezogen oder per `open -a FinderX` übergeben werden.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        if didLaunch { openURLs(urls) } else { pendingOpenURLs.append(contentsOf: urls) }
+    }
+
+    private func openURLs(_ urls: [URL]) {
+        for url in urls {
+            var dir = url
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue {
+                dir = url.deletingLastPathComponent()
+            }
+            if let existing = WindowManager.shared.frontController {
+                WindowManager.shared.newTab(from: existing, url: dir)
+            } else {
+                WindowManager.shared.newWindow(url: dir)
+            }
+        }
+    }
+
+    @objc func newWindow(_ sender: Any?) {
+        WindowManager.shared.newWindow(url: nil)
+    }
+
+    @objc func showAbout(_ sender: Any?) {
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .applicationName: "FinderX",
+            .applicationVersion: "0.1",
+            .credits: NSAttributedString(string: "Ein schlanker Dateimanager im Stil des Windows Explorers."),
+        ])
+    }
+}

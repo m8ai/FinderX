@@ -1,0 +1,58 @@
+import AppKit
+
+/// Zwischenablage für Dateien mit Windows-Semantik: Ausschneiden + Einfügen = Verschieben.
+/// Die Dateien landen als normale Datei-URLs auf der System-Zwischenablage,
+/// dadurch funktioniert Kopieren/Einfügen auch zwischen FinderX und dem Finder.
+final class FileClipboard {
+    static let shared = FileClipboard()
+    static let didChange = Notification.Name("FinderXClipboardDidChange")
+
+    private let pasteboard = NSPasteboard.general
+    private var cutURLs: Set<URL> = []
+    private var cutChangeCount = -1
+
+    func copy(_ urls: [URL]) {
+        write(urls)
+        cutURLs = []
+        notify()
+    }
+
+    func cut(_ urls: [URL]) {
+        write(urls)
+        cutURLs = Set(urls.map(\.standardizedFileURL))
+        cutChangeCount = pasteboard.changeCount
+        notify()
+    }
+
+    /// Ausschneiden gilt nur, solange niemand sonst etwas in die Zwischenablage gelegt hat.
+    var isCut: Bool { !cutURLs.isEmpty && pasteboard.changeCount == cutChangeCount }
+
+    func isMarkedAsCut(_ url: URL) -> Bool {
+        isCut && cutURLs.contains(url.standardizedFileURL)
+    }
+
+    var urls: [URL] {
+        (pasteboard.readObjects(forClasses: [NSURL.self],
+                                options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+    }
+
+    var canPaste: Bool {
+        pasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+    }
+
+    /// Nach dem Einfügen ausgeschnittener Dateien wird die Zwischenablage geleert (wie unter Windows).
+    func finishCut() {
+        cutURLs = []
+        pasteboard.clearContents()
+        notify()
+    }
+
+    private func write(_ urls: [URL]) {
+        pasteboard.clearContents()
+        pasteboard.writeObjects(urls as [NSURL])
+    }
+
+    private func notify() {
+        NotificationCenter.default.post(name: Self.didChange, object: nil)
+    }
+}
