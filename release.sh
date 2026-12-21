@@ -20,7 +20,8 @@ COMMIT=$(git rev-parse HEAD)
   || fail "die Tests auf GitHub sind für diesen Stand nicht erfolgreich durchgelaufen"
 
 ./make-dmg.sh
-codesign -d -vv build/FinderX.app 2>&1 | grep -q "Authority=FinderX Dev" || fail "nicht mit FinderX Dev signiert"
+# Ohne Pipe: "grep -q" beendet sich beim ersten Treffer, und pipefail meldet dann einen Fehler.
+[[ "$(codesign -d -vv build/FinderX.app 2>&1)" == *"Authority=FinderX Dev"* ]] || fail "nicht mit FinderX Dev signiert"
 
 git tag -a "$TAG" -m "FinderX $VERSION"
 git push origin "$TAG"

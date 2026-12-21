@@ -16,7 +16,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/FinderX"
 # Debug-Symbole entfernen: Sie enthalten die Pfade dieses Macs samt Benutzernamen.
 strip -S -x "$APP/Contents/MacOS/FinderX"
-if nm -ap "$APP/Contents/MacOS/FinderX" | grep -qF "$HOME" || strings - "$APP/Contents/MacOS/FinderX" | grep -qF "$HOME"; then
+if LC_ALL=C grep -qaF "$HOME" "$APP/Contents/MacOS/FinderX"; then
   echo "Abbruch: Die App enthält noch Pfade aus $HOME" >&2
   exit 1
 fi
@@ -29,7 +29,7 @@ codesign --force --sign "${IDENTITY:--}" "$APP"
 echo "Fertig: $APP"
 
 if [[ "${1:-}" == "install" ]]; then
-  if ps -axo comm | grep -q "/FinderX.app/Contents/MacOS/FinderX$"; then
+  if [[ $'\n'"$(ps -axo comm)"$'\n' == *"/FinderX.app/Contents/MacOS/FinderX"$'\n'* ]]; then
     echo "FinderX läuft noch. Bitte beenden und erneut aufrufen." >&2
     exit 1
   fi
