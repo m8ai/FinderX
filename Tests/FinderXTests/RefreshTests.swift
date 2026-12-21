@@ -48,6 +48,55 @@ final class RefreshTests: XCTestCase {
         XCTAssertFalse(after["link"]!.isFolder)
     }
 
+    /// Typ und Ordnername werden abgekürzt ermittelt; es muss dasselbe herauskommen wie bei macOS.
+    func testTypeAndNameMatchSystem() throws {
+        for n in ["a.txt", "b.TXT", "c.jpg", "ohne", "x.unbekannt9", "y.unbekannt8", ".punkt", "z.tar.gz", "skript.sh"] { try write(n) }
+        for d in ["Ordner", "Ordner.txt", "Paket.app"] {
+            try fm.createDirectory(at: root.appendingPathComponent(d), withIntermediateDirectories: true)
+        }
+        try fm.createSymbolicLink(at: root.appendingPathComponent("link.txt"), withDestinationURL: root.appendingPathComponent("a.txt"))
+        try fm.createSymbolicLink(at: root.appendingPathComponent("ordnerlink"), withDestinationURL: root.appendingPathComponent("Ordner"))
+        var checked = 0
+        for folder in [root!, URL(fileURLWithPath: "/System/Library/CoreServices"), URL(fileURLWithPath: "/Library")] {
+            for item in try FileItem.load(directory: folder, showHidden: true) {
+                let v = try URL(fileURLWithPath: item.url.path)
+                    .resourceValues(forKeys: [.localizedTypeDescriptionKey, .localizedNameKey])
+                XCTAssertEqual(item.typeDescription, v.localizedTypeDescription, item.url.path)
+                XCTAssertEqual(item.displayName, item.isDirectory ? v.localizedName : item.name, item.url.path)
+                checked += 1
+            }
+        }
+        XCTAssertGreaterThan(checked, 40)
+    }
+
+    /// Beim Tippen wird nur gefiltert, nicht neu sortiert: Die Reihenfolge muss trotzdem immer stimmen.
+    func testFilteringKeepsOrder() throws {
+        for i in 0..<80 { try write("Datei \(i * 37 % 80).\(["txt", "jpg"][i % 2])", i * 13 % 50) }
+        let list = FileListController()
+        _ = list.view
+        let items = try load()
+        list.setItems(items)
+        func check(_ context: String) {
+            let fresh = FileListController()
+            _ = fresh.view
+            fresh.setSort(list.sortKey, ascending: list.ascending)
+            fresh.filter = list.filter
+            fresh.setItems(items.shuffled())
+            XCTAssertEqual(list.items.map(\.name), fresh.items.map(\.name), context)
+        }
+        for (key, ascending) in [(FileColumn.name, true), (.name, false), (.size, false), (.type, true), (.modified, true)] {
+            list.setSort(key, ascending: ascending)
+            for f in ["1", "12", "1", "", "jpg", ""] { list.filter = f; check("\(key) \(ascending) '\(f)'") }
+            list.filter = "2"
+        }
+        list.setSort(.name, ascending: true)
+        list.filter = "txt"
+        Preferences.showExtensions = false
+        list.refreshAll()
+        check("ohne Endungen")
+        XCTAssertEqual(list.items.count, 40) // der echte Name zählt weiter
+    }
+
     /// Zufällige Änderungen: Die angepasste Liste muss jedes Mal einer frisch aufgebauten gleichen,
     /// samt Zeilen in der Ansicht und Auswahl.
     func testPatchedListEqualsRebuiltList() throws {

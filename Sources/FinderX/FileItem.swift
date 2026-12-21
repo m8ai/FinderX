@@ -37,8 +37,7 @@ final class FileItem {
 
     static let resourceKeys: [URLResourceKey] = [
         .isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .isHiddenKey,
-        .contentModificationDateKey, .creationDateKey, .fileSizeKey,
-        .localizedTypeDescriptionKey, .localizedNameKey, .contentTypeKey,
+        .contentModificationDateKey, .creationDateKey, .fileSizeKey, .contentTypeKey,
     ]
     private static let resourceKeySet = Set(resourceKeys)
 
@@ -60,9 +59,10 @@ final class FileItem {
         modified = v?.contentModificationDate
         created = v?.creationDate
         fileSize = dir ? nil : (v?.fileSize).map(Int64.init)
-        typeDescription = v?.localizedTypeDescription ?? (dir ? "Ordner" : "Datei")
         contentType = v?.contentType
-        if dir, let localized = v?.localizedName, !localized.isEmpty {
+        typeDescription = TypeNames.shared.name(for: url, type: contentType) ?? (dir ? "Ordner" : "Datei")
+        // Der lokalisierte Name ist teuer und nur bei Ordnern anders als der Dateiname.
+        if dir, let localized = (try? url.resourceValues(forKeys: [.localizedNameKey]))?.localizedName, !localized.isEmpty {
             shortName = localized
         } else if !dir, let type = contentType, !type.isDynamic, !url.pathExtension.isEmpty {
             shortName = (name as NSString).deletingPathExtension
@@ -92,6 +92,31 @@ final class FileItem {
             options: showHidden ? [] : [.skipsHiddenFiles]
         )
         return urls.map(FileItem.init)
+    }
+}
+
+/// Typbeschreibungen ("JPEG-Bild"), je Dateityp nur einmal beim System erfragt: Das ist die teuerste Angabe.
+private final class TypeNames: @unchecked Sendable {
+    static let shared = TypeNames()
+    private let lock = NSLock()
+    private var names: [String: String] = [:]
+
+    func name(for url: URL, type: UTType?) -> String? {
+        guard let type else { return Self.ask(url) }
+        let key = type.identifier + "|" + url.pathExtension.lowercased()
+        lock.lock()
+        let known = names[key]
+        lock.unlock()
+        if let known { return known }
+        guard let name = Self.ask(url) else { return nil }
+        lock.lock()
+        names[key] = name
+        lock.unlock()
+        return name
+    }
+
+    private static func ask(_ url: URL) -> String? {
+        (try? url.resourceValues(forKeys: [.localizedTypeDescriptionKey]))?.localizedTypeDescription
     }
 }
 

@@ -70,7 +70,9 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     private let flowLayout = NSCollectionViewFlowLayout()
     private(set) var mode: ViewMode = .details
     private(set) var items: [FileItem] = []
-    private var allItems: [FileItem] = []
+    private var allItems: [FileItem] = [] { didSet { allSorted = false } }
+    /// `allItems` ist schon sortiert; dann muss beim Tippen im Suchfeld nur gefiltert werden.
+    private var allSorted = false
     /// Zeile je Element, damit Rückmeldungen (Ordnergrößen) nicht die ganze Liste durchsuchen.
     private var rowIndex: [ObjectIdentifier: Int] = [:]
     private(set) var sortKey: FileColumn = .name
@@ -284,7 +286,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     /// Alles neu zeichnen, z. B. nach geänderten Einstellungen.
-    func refreshAll() { applyFilterAndSort(keepSelection: true) }
+    func refreshAll() { allSorted = false; applyFilterAndSort(keepSelection: true) }
 
     private func applyFilterAndSort(keepSelection: Bool, onlyIfChanged: Bool = false) {
         let selected = keepSelection ? selectedItems : []
@@ -296,7 +298,11 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     /// Filtert und sortiert alles neu und lädt die Ansicht.
     @discardableResult
     private func rebuild(onlyIfChanged: Bool = false) -> Bool {
-        let list = allItems.filter(matchesFilter).sorted(by: precedes)
+        if !allSorted || sortKey == .size { // Ordnergrößen ändern sich nachträglich
+            allItems.sort(by: precedes)
+            allSorted = true
+        }
+        let list = filter.isEmpty ? allItems : allItems.filter(matchesFilter)
         if onlyIfChanged, list.elementsEqual(items, by: ===) { return false }
         items = list
         indexRows()
@@ -372,8 +378,9 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     private func matchesFilter(_ item: FileItem) -> Bool {
-        filter.isEmpty || item.displayName.localizedCaseInsensitiveContains(filter)
-            || item.name.localizedCaseInsensitiveContains(filter)
+        if filter.isEmpty || item.name.localizedCaseInsensitiveContains(filter) { return true }
+        let shown = item.displayName
+        return shown != item.name && shown.localizedCaseInsensitiveContains(filter)
     }
 
     private func precedes(_ a: FileItem, _ b: FileItem) -> Bool {
@@ -713,6 +720,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
         guard let d = tableView.sortDescriptors.first, let key = d.key, let col = FileColumn(rawValue: key) else { return }
+        allSorted = false
         sortKey = col
         ascending = d.ascending
         applyFilterAndSort(keepSelection: true)
