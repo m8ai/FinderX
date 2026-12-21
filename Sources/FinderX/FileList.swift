@@ -423,7 +423,8 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     private func startFolderSizes() {
         guard Preferences.computeFolderSizes, !isSearchResults else { return }
-        for item in allItems where item.isDirectory && FolderSizeCalculator.shared.cachedSize(item.url) == nil {
+        for item in allItems where item.isDirectory && FolderSizeCalculator.shared.cachedSize(item.url) == nil
+            && !Privacy.wouldAsk(toMeasure: item.url) {
             FolderSizeCalculator.shared.calculate(item.url, owner: self) { [weak self, weak item] size in
                 guard let self, let item else { return }
                 item.folderSize = size
@@ -649,9 +650,15 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         case .type:
             cell.textField?.stringValue = item.typeDescription
         case .size:
+            cell.toolTip = nil
             if item.isDirectory {
-                cell.textField?.stringValue = item.folderSize.map(Format.size)
-                    ?? (Preferences.computeFolderSizes && !isSearchResults ? "…" : "")
+                var text = item.folderSize.map(Format.size) ?? ""
+                if item.folderSize == nil, Preferences.computeFolderSizes, !isSearchResults {
+                    let guarded = Privacy.wouldAsk(toMeasure: item.url)
+                    text = guarded ? "–" : "…"
+                    if guarded { cell.toolTip = "Geschützter Ordner: Die Größe wird nur mit Festplattenvollzugriff berechnet (Einstellungen, ⌘,)." }
+                }
+                cell.textField?.stringValue = text
             } else {
                 cell.textField?.stringValue = item.fileSize.map(Format.size) ?? ""
             }

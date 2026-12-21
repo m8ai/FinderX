@@ -21,7 +21,7 @@ Voraussetzung: macOS 14 oder neuer.
 
 ```bash
 ./build.sh            # baut build/FinderX.app
-./build.sh install    # zusätzlich nach ~/Applications kopieren
+./build.sh install    # zusätzlich nach /Applications kopieren
 ./make-dmg.sh         # DMG zum Weitergeben: build/FinderX-<Version>.dmg
 ```
 
@@ -42,11 +42,13 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test --scratch-pa
 ```
 
 GitHub Actions führt bei jedem Push die Tests aus, baut die App und stellt die DMG als Artefakt bereit.
-Ein neues Release mit DMG entsteht automatisch durch einen Versions-Tag:
+Ein neues Release: Version in `Resources/Info.plist` erhöhen, committen, pushen und die Tests abwarten, danach
 
 ```bash
-git tag v0.5 && git push origin v0.5
+./release.sh hinweise.md
 ```
+
+Die DMG dafür wird lokal gebaut, weil nur dort das Signaturzertifikat liegt.
 
 Das App-Icon wird von `Resources/make-icon.swift` gezeichnet. Nach Änderungen neu erzeugen:
 
@@ -68,6 +70,8 @@ swift Resources/make-icon.swift Resources && iconutil -c icns Resources/AppIcon.
 - **Dateien auf Tabs ziehen:** Ablegen legt sie in den Ordner des Tabs, kurzes Verweilen wechselt zu ihm.
 - **Spalten** der Detailansicht per Rechtsklick auf den Spaltenkopf wählen (auch „Erstellt“ und „Erweiterung“);
   Auswahl, Reihenfolge und Breite bleiben gespeichert.
+- **Zugriffsfragen:** Geschützte Ordner (Dokumente, Downloads, Fotos …) liest FinderX nur, wenn man sie öffnet.
+  Mit „Festplattenvollzugriff“ (Einstellungen, ⌘,) fragt macOS gar nicht mehr nach einzelnen Ordnern.
 - **Einstellungen** (⌘,): Startordner, Verhalten beim Start und bei neuen Tabs, Dateiendungen, Suche in Inhalten.
 - Ordner werden im Hintergrund geladen, Löschen läuft im Hintergrund: Die Oberfläche friert nicht ein.
 
@@ -104,6 +108,6 @@ Auf MacBook-Tastaturen brauchen F-Tasten ggf. die fn-Taste.
 
 ## Hinweise
 
-- Die DMG aus den Releases ist nur ad-hoc signiert. Nach jedem Update kann macOS erneut nach Zugriff auf Schreibtisch,
-  Dokumente usw. fragen. Bei selbst gebauten Versionen verhindert das `make-signing-identity.sh`.
+- Releases ab 0.5.1 sind mit einem gleichbleibenden, selbst erstellten Zertifikat signiert, damit macOS erteilte Ordnerzugriffe
+  auch nach einem Update behält. Bis 0.5 waren sie ad-hoc signiert: Beim Umstieg fragt macOS noch einmal.
 - Schreibtisch, Papierkorb und manche Systemdialoge bleiben beim Finder.

@@ -31,7 +31,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             WindowManager.shared.newWindow(url: nil)
         }
         NSApp.activate()
+        DispatchQueue.main.async { Privacy.suggestFullDiskAccessOnce() }
     }
+
+    func applicationDidBecomeActive(_ notification: Notification) { Privacy.recheck() }
 
     func applicationWillTerminate(_ notification: Notification) {
         WindowManager.shared.saveSession()

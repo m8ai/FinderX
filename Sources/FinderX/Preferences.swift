@@ -44,6 +44,11 @@ enum Preferences {
         set { defaults.set(newValue, forKey: "searchesContents"); notify() }
     }
 
+    static var didSuggestFullDiskAccess: Bool {
+        get { defaults.bool(forKey: "didSuggestFullDiskAccess") }
+        set { defaults.set(newValue, forKey: "didSuggestFullDiskAccess") }
+    }
+
     static let columnsDidChange = Notification.Name("FinderXColumnsDidChange")
 
     /// Spalten der Detailansicht, für alle Ordner gleich.

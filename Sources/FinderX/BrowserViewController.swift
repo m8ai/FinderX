@@ -347,10 +347,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
             alert.informativeText = "Zugriff verweigert. Für geschützte Ordner braucht FinderX ggf. „Festplattenvollzugriff“ unter Systemeinstellungen › Datenschutz & Sicherheit."
             alert.addButton(withTitle: "OK")
             alert.addButton(withTitle: "Einstellungen öffnen")
-            if alert.runModal() == .alertSecondButtonReturn,
-               let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
-                NSWorkspace.shared.open(u)
-            }
+            if alert.runModal() == .alertSecondButtonReturn { Privacy.openSystemSettings() }
         } else {
             alert.informativeText = error.localizedDescription
             alert.runModal()

@@ -7,6 +7,7 @@ final class SettingsWindowController: NSWindowController {
     private let folderPopup = NSPopUpButton()
     private let startPopup = NSPopUpButton()
     private let tabPopup = NSPopUpButton()
+    private let accessLabel = NSTextField(labelWithString: "")
     private var checks: [(button: NSButton, get: () -> Bool, set: (Bool) -> Void)] = []
     private var observer: NSObjectProtocol?
 
@@ -34,11 +35,9 @@ final class SettingsWindowController: NSWindowController {
         ]
         let contents = check("Auch Dateiinhalte durchsuchen", { Preferences.searchesContents },
                              { Preferences.searchesContents = $0 })
-        let hint = NSTextField(wrappingLabelWithString:
-            "Inhalte findet Spotlight. Laufwerke und Ordner ohne Spotlight-Index werden nur nach Namen durchsucht.")
-        hint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        hint.textColor = .secondaryLabelColor
-        hint.preferredMaxLayoutWidth = 300
+        let hint = self.hint("Inhalte findet Spotlight. Laufwerke und Ordner ohne Spotlight-Index werden nur nach Namen durchsucht.")
+        let accessButton = NSButton(title: "Systemeinstellungen öffnen …", target: self, action: #selector(openAccess(_:)))
+        let accessHint = self.hint("Damit fragt macOS nicht mehr für jeden Ordner einzeln. Nach dem Einschalten FinderX neu starten.")
 
         let grid = NSGridView(views: [
             [label("Beim Start öffnen:"), startPopup],
@@ -49,6 +48,9 @@ final class SettingsWindowController: NSWindowController {
             [NSGridCell.emptyContentView, show[2]],
             [label("Suche mit Enter:"), contents],
             [NSGridCell.emptyContentView, hint],
+            [label("Festplattenvollzugriff:"), accessLabel],
+            [NSGridCell.emptyContentView, accessButton],
+            [NSGridCell.emptyContentView, accessHint],
         ])
         grid.rowAlignment = .firstBaseline
         grid.column(at: 0).xPlacement = .trailing
@@ -56,6 +58,7 @@ final class SettingsWindowController: NSWindowController {
         grid.columnSpacing = 10
         grid.row(at: 3).topPadding = 10
         grid.row(at: 6).topPadding = 10
+        grid.row(at: 8).topPadding = 10
         grid.translatesAutoresizingMaskIntoConstraints = false
         let content = NSView()
         content.addSubview(grid)
@@ -79,6 +82,14 @@ final class SettingsWindowController: NSWindowController {
 
     private func label(_ text: String) -> NSTextField { NSTextField(labelWithString: text) }
 
+    private func hint(_ text: String) -> NSTextField {
+        let l = NSTextField(wrappingLabelWithString: text)
+        l.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        l.textColor = .secondaryLabelColor
+        l.preferredMaxLayoutWidth = 300
+        return l
+    }
+
     private func check(_ title: String, _ get: @escaping () -> Bool, _ set: @escaping (Bool) -> Void) -> NSButton {
         let b = NSButton(checkboxWithTitle: title, target: self, action: #selector(checkChanged(_:)))
         checks.append((b, get, set))
@@ -88,6 +99,7 @@ final class SettingsWindowController: NSWindowController {
     /// Zeigt den gespeicherten Stand (Einstellungen lassen sich auch über Menüs ändern).
     private func update() {
         for c in checks { c.button.state = c.get() ? .on : .off }
+        accessLabel.stringValue = Privacy.hasFullDiskAccess ? "Erteilt" : "Nicht erteilt"
         startPopup.selectItem(at: Preferences.restoresSession ? 0 : 1)
         tabPopup.selectItem(at: Preferences.newTabsOpenStartFolder ? 1 : 0)
 
@@ -111,6 +123,8 @@ final class SettingsWindowController: NSWindowController {
     @objc private func checkChanged(_ sender: NSButton) {
         checks.first { $0.button === sender }?.set(sender.state == .on)
     }
+
+    @objc private func openAccess(_ sender: Any?) { Privacy.openSystemSettings() }
 
     @objc private func startChanged(_ sender: NSPopUpButton) { Preferences.restoresSession = sender.indexOfSelectedItem == 0 }
     @objc private func tabChanged(_ sender: NSPopUpButton) { Preferences.newTabsOpenStartFolder = sender.indexOfSelectedItem == 1 }

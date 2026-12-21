@@ -3,7 +3,7 @@
 # Signiert mit dem Zertifikat "FinderX Dev", falls vorhanden (./make-signing-identity.sh legt es an).
 # Dann bleiben erteilte Ordnerzugriffe nach einem Neubau erhalten. Sonst ad-hoc.
 # Aufruf: ./build.sh            -> baut nach ./build/FinderX.app
-#         ./build.sh install    -> kopiert zusätzlich nach ~/Applications
+#         ./build.sh install    -> kopiert zusätzlich nach /Applications
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -14,6 +14,12 @@ APP="build/FinderX.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/FinderX"
+# Debug-Symbole entfernen: Sie enthalten die Pfade dieses Macs samt Benutzernamen.
+strip -S -x "$APP/Contents/MacOS/FinderX"
+if nm -ap "$APP/Contents/MacOS/FinderX" | grep -qF "$HOME" || strings - "$APP/Contents/MacOS/FinderX" | grep -qF "$HOME"; then
+  echo "Abbruch: Die App enthält noch Pfade aus $HOME" >&2
+  exit 1
+fi
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 [[ -f Resources/AppIcon.icns ]] && cp Resources/AppIcon.icns "$APP/Contents/Resources/"
 
@@ -23,8 +29,12 @@ codesign --force --sign "${IDENTITY:--}" "$APP"
 echo "Fertig: $APP"
 
 if [[ "${1:-}" == "install" ]]; then
-  mkdir -p ~/Applications
-  rm -rf ~/Applications/FinderX.app
-  cp -R "$APP" ~/Applications/
-  echo "Installiert: ~/Applications/FinderX.app"
+  if ps -axo comm | grep -q "/FinderX.app/Contents/MacOS/FinderX$"; then
+    echo "FinderX läuft noch. Bitte beenden und erneut aufrufen." >&2
+    exit 1
+  fi
+  # Nur eine Kopie: Zwei Kopien mit verschiedener Signatur verlieren sich gegenseitig die Ordnerzugriffe.
+  rm -rf /Applications/FinderX.app ~/Applications/FinderX.app
+  cp -R "$APP" /Applications/
+  echo "Installiert: /Applications/FinderX.app"
 fi

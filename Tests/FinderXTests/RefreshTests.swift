@@ -200,6 +200,24 @@ final class RefreshTests: XCTestCase {
         XCTAssertTrue(r[1].visible)
     }
 
+    // MARK: Geschützte Ordner
+
+    func testNoUnaskedReadingOfProtectedFolders() {
+        let before = Privacy.hasFullDiskAccess
+        defer { Privacy.hasFullDiskAccess = before }
+        func asks(_ path: String) -> Bool { Privacy.wouldAsk(toMeasure: URL(fileURLWithPath: path), home: "/Users/x") }
+        let protected = ["/", "/Users", "/Users/x", "/Users/x/Documents", "/Users/x/Downloads", "/Users/x/Desktop", "/Users/x/Pictures",
+                         "/Users/x/Music", "/Users/x/Library", "/Users/x/Library/Containers", "/Users/x/Music/Music", "/Volumes",
+                         "/Users/x/Pictures/Fotos.photoslibrary"]
+        let free = ["/Applications", "/Users/x/Projekte", "/Users/x/Documents/Arbeit", "/Users/x/Downloads/entpackt",
+                    "/Volumes/Stick/Ordner", "/Users/x/DocumentsAlt", "/Users/xy/Documents"]
+        Privacy.hasFullDiskAccess = false
+        for p in protected { XCTAssertTrue(asks(p), p) }
+        for p in free { XCTAssertFalse(asks(p), p) }
+        Privacy.hasFullDiskAccess = true
+        for p in protected + free { XCTAssertFalse(asks(p), p) }
+    }
+
     // MARK: Einstellungen
 
     func testHidingExtensionsKeepsRealNameForRename() throws {
