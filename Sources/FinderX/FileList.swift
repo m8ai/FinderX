@@ -2,14 +2,17 @@ import AppKit
 import Quartz
 
 enum FileColumn: String, CaseIterable {
-    case name, modified, type, size, folder
+    case name, modified, created, type, ext, size, folder
 
-    static var allCases: [FileColumn] { [.name, .modified, .type, .size] }
+    /// Spalten, die sich ein- und ausblenden lassen; "Ordner" gibt es nur bei Suchergebnissen.
+    static var allCases: [FileColumn] { [.name, .modified, .created, .type, .ext, .size] }
 
     var title: String {
         switch self {
         case .name: "Name"
         case .modified: "Änderungsdatum"
+        case .created: "Erstellt"
+        case .ext: "Erweiterung"
         case .type: "Typ"
         case .size: "Größe"
         case .folder: "Ordner"
@@ -19,7 +22,8 @@ enum FileColumn: String, CaseIterable {
     var width: CGFloat {
         switch self {
         case .name: 360
-        case .modified: 140
+        case .modified, .created: 140
+        case .ext: 90
         case .type: 170
         case .size: 90
         case .folder: 320
@@ -28,6 +32,30 @@ enum FileColumn: String, CaseIterable {
 
     var identifier: NSUserInterfaceItemIdentifier { .init(rawValue) }
 }
+
+/// Reihenfolge, Breite und Sichtbarkeit einer Spalte, wie vom Nutzer eingestellt.
+struct ColumnState: Codable, Equatable {
+    var column: FileColumn
+    var width: Double
+    var visible: Bool
+
+    static let standard = FileColumn.allCases.map {
+        ColumnState(column: $0, width: $0.width, visible: $0 != .created && $0 != .ext)
+    }
+
+    /// Ergänzt fehlende Spalten (nach einem Update) und sorgt dafür, dass der Name sichtbar bleibt.
+    static func complete(_ saved: [ColumnState]) -> [ColumnState] {
+        var result: [ColumnState] = []
+        for var s in saved where s.column != .folder && !result.contains(where: { $0.column == s.column }) {
+            if s.column == .name { s.visible = true }
+            s.width = max(50, s.width)
+            result.append(s)
+        }
+        return result + standard.filter { s in !result.contains { $0.column == s.column } }
+    }
+}
+
+extension FileColumn: Codable {}
 
 /// Detailansicht der Dateien (Name, Änderungsdatum, Typ, Größe).
 final class FileListController: NSViewController, NSTableViewDataSource, NSTableViewDelegate,
@@ -57,12 +85,83 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     var isSearchResults = false {
         didSet {
+            applyingColumns = true
+            defer { applyingColumns = false }
             folderColumn.isHidden = !isSearchResults
             // Bei Suchergebnissen steht "Ordner" direkt neben dem Namen.
             let idx = table.column(withIdentifier: FileColumn.folder.identifier)
-            if isSearchResults, idx > 1 { table.moveColumn(idx, toColumn: 1) }
+            let name = table.column(withIdentifier: FileColumn.name.identifier)
+            let to = idx < name ? name : name + 1
+            if isSearchResults, idx != to { table.moveColumn(idx, toColumn: to) }
         }
     }
+
+    // MARK: Spalten
+
+    private let headerMenu = NSMenu()
+    /// Die App ordnet gerade selbst Spalten um; das ist keine Einstellung des Nutzers.
+    private var applyingColumns = false
+    private var columnSavePending = false
+    private var columnObserver: NSObjectProtocol?
+
+    /// Übernimmt die gespeicherten Spalten (auch nach einer Änderung in einem anderen Tab).
+    private func applyColumns() {
+        applyingColumns = true
+        defer { applyingColumns = false }
+        for (i, state) in Preferences.columns.enumerated() {
+            let from = table.column(withIdentifier: state.column.identifier)
+            guard from >= 0 else { continue }
+            if from != i { table.moveColumn(from, toColumn: i) }
+            let c = table.tableColumns[i]
+            if c.width != state.width { c.width = state.width }
+            if c.isHidden == state.visible { c.isHidden = !state.visible }
+        }
+        if isSearchResults { isSearchResults = true } // "Ordner" wieder neben den Namen
+    }
+
+    private func saveColumns() {
+        guard !applyingColumns, !columnSavePending else { return }
+        columnSavePending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self else { return }
+            self.columnSavePending = false
+            Preferences.columns = self.table.tableColumns.compactMap { c in
+                guard let col = FileColumn(rawValue: c.identifier.rawValue), col != .folder else { return nil }
+                return ColumnState(column: col, width: c.width, visible: !c.isHidden)
+            }
+        }
+    }
+
+    func tableViewColumnDidResize(_ notification: Notification) { saveColumns() }
+    func tableViewColumnDidMove(_ notification: Notification) { saveColumns() }
+
+    /// Rechtsklick auf den Spaltenkopf.
+    private func fillHeaderMenu() {
+        for state in ColumnState.standard.map(\.column) {
+            // Der Name lässt sich nicht ausblenden.
+            let i = NSMenuItem(title: state.title, action: state == .name ? nil : #selector(toggleColumn(_:)), keyEquivalent: "")
+            i.target = self
+            i.representedObject = state.rawValue
+            i.state = Preferences.columns.first { $0.column == state }?.visible == true ? .on : .off
+            headerMenu.addItem(i)
+        }
+        headerMenu.addItem(.separator())
+        let reset = NSMenuItem(title: "Spalten zurücksetzen", action: #selector(resetColumns(_:)), keyEquivalent: "")
+        reset.target = self
+        headerMenu.addItem(reset)
+    }
+
+    @objc func toggleColumn(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let col = FileColumn(rawValue: raw), col != .name else { return }
+        var columns = Preferences.columns
+        guard let i = columns.firstIndex(where: { $0.column == col }) else { return }
+        columns[i].visible.toggle()
+        Preferences.columns = columns
+    }
+
+    @objc private func resetColumns(_ sender: Any?) { Preferences.columns = ColumnState.standard }
+
+    deinit { columnObserver.map(NotificationCenter.default.removeObserver) }
 
     override func loadView() {
         let scroll = tableScroll
@@ -103,6 +202,11 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         let menu = NSMenu()
         menu.delegate = self
         table.menu = menu
+        headerMenu.delegate = self
+        table.headerView?.menu = headerMenu
+        applyColumns()
+        columnObserver = NotificationCenter.default.addObserver(
+            forName: Preferences.columnsDidChange, object: nil, queue: .main) { [weak self] _ in self?.applyColumns() }
 
         scroll.documentView = table
 
@@ -146,28 +250,31 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     // MARK: Daten
 
+    /// Zeigt den Inhalt eines Ordners. Sind die meisten Einträge dieselben wie vorher (`FileItem.load` mit
+    /// `reusing`), werden nur die geänderten Zeilen angepasst statt die ganze Liste neu aufzubauen.
     func setItems(_ newItems: [FileItem], select urls: [URL]? = nil, keepSelection: Bool = false) {
-        let previous = keepSelection ? Set(selectedURLs) : []
+        let selected = keepSelection ? selectedItems : []
         let firstRow = selectedIndexes.first ?? -1
+        let old = allItems
         allItems = newItems
         for item in allItems where item.isDirectory {
-            item.folderSize = FolderSizeCalculator.shared.cachedSize(item.url)
+            if let size = FolderSizeCalculator.shared.cachedSize(item.url) { item.folderSize = size }
         }
-        applyFilterAndSort(keepSelection: false)
+        if !patchItems(from: old) { rebuild() }
         if let urls {
             select(urls)
         } else if keepSelection {
-            let rows = IndexSet(items.indices.filter { previous.contains(items[$0].url) })
-            if rows.isEmpty, firstRow >= 0, !items.isEmpty, !previous.isEmpty {
+            var rows = rows(of: selected)
+            if rows.isEmpty, firstRow >= 0, !items.isEmpty, !selected.isEmpty {
                 // Ausgewähltes Element ist weg (z. B. gelöscht): Nachbarn markieren wie im Explorer.
-                setSelection([min(firstRow, items.count - 1)], scroll: false)
-            } else {
-                setSelection(rows, scroll: false)
+                rows = [min(firstRow, items.count - 1)]
             }
+            if rows != selectedIndexes { setSelection(rows, scroll: false) }
         } else {
             setSelection([], scroll: false)
             scrollToTop()
         }
+        browser?.selectionChanged()
         startFolderSizes()
     }
 
@@ -176,35 +283,114 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         applyFilterAndSort(keepSelection: true)
     }
 
+    /// Alles neu zeichnen, z. B. nach geänderten Einstellungen.
+    func refreshAll() { applyFilterAndSort(keepSelection: true) }
+
     private func applyFilterAndSort(keepSelection: Bool, onlyIfChanged: Bool = false) {
-        let previous = keepSelection ? Set(selectedURLs) : []
-        var list = allItems
-        if !filter.isEmpty {
-            list = list.filter { $0.displayName.localizedCaseInsensitiveContains(filter) || $0.name.localizedCaseInsensitiveContains(filter) }
-        }
-        let key = sortKey, asc = ascending
-        list.sort { a, b in
-            // Ordner immer zuerst (Explorer-Verhalten).
-            if a.isFolder != b.isFolder { return a.isFolder }
-            let result: ComparisonResult
-            switch key {
-            case .name: result = a.displayName.localizedStandardCompare(b.displayName)
-            case .modified: result = compare(a.modified ?? .distantPast, b.modified ?? .distantPast)
-            case .type: result = a.typeDescription.localizedStandardCompare(b.typeDescription)
-            case .size: result = compare(a.sizeForSorting, b.sizeForSorting)
-            case .folder: result = a.url.deletingLastPathComponent().path.localizedStandardCompare(b.url.deletingLastPathComponent().path)
-            }
-            if result == .orderedSame { return a.displayName.localizedStandardCompare(b.displayName) == .orderedAscending }
-            return asc ? result == .orderedAscending : result == .orderedDescending
-        }
-        if onlyIfChanged, list.elementsEqual(items, by: ===) { return }
-        items = list
-        rowIndex = Dictionary(uniqueKeysWithValues: list.enumerated().map { (ObjectIdentifier($0.element), $0.offset) })
-        reloadActiveView()
-        if keepSelection {
-            setSelection(IndexSet(items.indices.filter { previous.contains(items[$0].url) }), scroll: false)
-        }
+        let selected = keepSelection ? selectedItems : []
+        guard rebuild(onlyIfChanged: onlyIfChanged) else { return }
+        if keepSelection { setSelection(rows(of: selected), scroll: false) }
         browser?.selectionChanged()
+    }
+
+    /// Filtert und sortiert alles neu und lädt die Ansicht.
+    @discardableResult
+    private func rebuild(onlyIfChanged: Bool = false) -> Bool {
+        let list = allItems.filter(matchesFilter).sorted(by: precedes)
+        if onlyIfChanged, list.elementsEqual(items, by: ===) { return false }
+        items = list
+        indexRows()
+        reloadActiveView()
+        return true
+    }
+
+    /// Passt nur die Zeilen an, die dazugekommen, verschwunden oder geändert sind.
+    /// `false`, wenn sich zu viel geändert hat; dann ist ein kompletter Neuaufbau schneller.
+    private func patchItems(from old: [FileItem]) -> Bool {
+        guard !old.isEmpty, viewRowCount == items.count else { return false }
+        let oldIDs = Set(old.map(ObjectIdentifier.init)), newIDs = Set(allItems.map(ObjectIdentifier.init))
+        let removed = IndexSet(items.indices.filter { !newIDs.contains(ObjectIdentifier(items[$0])) })
+        let changed = allItems.filter { !oldIDs.contains(ObjectIdentifier($0)) }
+        guard removed.count + changed.count <= min(500, items.count / 2 + 10) else { return false }
+
+        // Geänderte Ordner behalten ihre Größe, bis die neue berechnet ist (sonst flackert die Spalte).
+        let gone = Dictionary(removed.map { (items[$0].url, items[$0].folderSize) }, uniquingKeysWith: { a, _ in a })
+        for item in changed where item.isDirectory && item.folderSize == nil { item.folderSize = gone[item.url] ?? nil }
+
+        let added = changed.filter(matchesFilter).sorted(by: precedes)
+        if removed.isEmpty, added.isEmpty { return true }
+        var list = items
+        for r in removed.reversed() { list.remove(at: r) }
+        var inserted = IndexSet()
+        var low = 0
+        for item in added {
+            var high = list.count
+            while low < high {
+                let mid = (low + high) / 2
+                if precedes(list[mid], item) { low = mid + 1 } else { high = mid }
+            }
+            list.insert(item, at: low)
+            inserted.insert(low)
+            low += 1
+        }
+        items = list
+        indexRows()
+        if mode == .details {
+            table.beginUpdates()
+            table.removeRows(at: removed, withAnimation: [])
+            table.insertRows(at: inserted, withAnimation: [])
+            table.endUpdates()
+        } else {
+            let paths = { (rows: IndexSet) in Set(rows.map { IndexPath(item: $0, section: 0) }) }
+            collection.performBatchUpdates({
+                collection.deleteItems(at: paths(removed))
+                collection.insertItems(at: paths(inserted))
+            }, completionHandler: nil)
+        }
+        if sortKey == .size { scheduleResort() } // Größen könnten sich inzwischen geändert haben
+        return true
+    }
+
+    /// So viele Zeilen kennt die aktive Ansicht gerade.
+    private var viewRowCount: Int {
+        mode == .details ? table.numberOfRows : collection.numberOfItems(inSection: 0)
+    }
+
+    private func indexRows() {
+        rowIndex = Dictionary(uniqueKeysWithValues: items.enumerated().map { (ObjectIdentifier($0.element), $0.offset) })
+    }
+
+    /// Zeilen dieser Einträge; neu eingelesene werden über ihren Pfad wiedergefunden.
+    private func rows(of wanted: [FileItem]) -> IndexSet {
+        var rows = IndexSet()
+        var missing: Set<URL> = []
+        for item in wanted {
+            if let r = rowIndex[ObjectIdentifier(item)] { rows.insert(r) } else { missing.insert(item.url) }
+        }
+        if !missing.isEmpty { rows.formUnion(IndexSet(items.indices.filter { missing.contains(items[$0].url) })) }
+        return rows
+    }
+
+    private func matchesFilter(_ item: FileItem) -> Bool {
+        filter.isEmpty || item.displayName.localizedCaseInsensitiveContains(filter)
+            || item.name.localizedCaseInsensitiveContains(filter)
+    }
+
+    private func precedes(_ a: FileItem, _ b: FileItem) -> Bool {
+        // Ordner immer zuerst (Explorer-Verhalten).
+        if a.isFolder != b.isFolder { return a.isFolder }
+        let result: ComparisonResult
+        switch sortKey {
+        case .name: result = a.displayName.localizedStandardCompare(b.displayName)
+        case .modified: result = compare(a.modified ?? .distantPast, b.modified ?? .distantPast)
+        case .created: result = compare(a.created ?? .distantPast, b.created ?? .distantPast)
+        case .type: result = a.typeDescription.localizedStandardCompare(b.typeDescription)
+        case .ext: result = a.fileExtension.localizedStandardCompare(b.fileExtension)
+        case .size: result = compare(a.sizeForSorting, b.sizeForSorting)
+        case .folder: result = a.url.deletingLastPathComponent().path.localizedStandardCompare(b.url.deletingLastPathComponent().path)
+        }
+        if result == .orderedSame { return a.displayName.localizedStandardCompare(b.displayName) == .orderedAscending }
+        return ascending ? result == .orderedAscending : result == .orderedDescending
     }
 
     private func compare<T: Comparable>(_ a: T, _ b: T) -> ComparisonResult {
@@ -237,7 +423,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     private func startFolderSizes() {
         guard Preferences.computeFolderSizes, !isSearchResults else { return }
-        for item in allItems where item.isDirectory && item.folderSize == nil {
+        for item in allItems where item.isDirectory && FolderSizeCalculator.shared.cachedSize(item.url) == nil {
             FolderSizeCalculator.shared.calculate(item.url, owner: self) { [weak self, weak item] size in
                 guard let self, let item else { return }
                 item.folderSize = size
@@ -346,7 +532,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         let visible = table.rows(in: table.visibleRect)
         guard visible.length > 0 else { return }
         table.reloadData(forRowIndexes: IndexSet(integersIn: visible.location..<(visible.location + visible.length)),
-                         columnIndexes: [0])
+                         columnIndexes: [table.column(withIdentifier: FileColumn.name.identifier)])
         for row in visible.location..<(visible.location + visible.length) {
             if let rv = table.rowView(atRow: row, makeIfNecessary: false) { applyDimming(rv, row: row) }
         }
@@ -437,6 +623,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
                 field.stringValue = items[row].displayName
             }
         }
+        browser?.renameDidEnd()
         if view.window?.firstResponder !== activeView { focus() }
     }
 
@@ -455,6 +642,10 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             cell.toolTip = item.name
         case .modified:
             cell.textField?.stringValue = item.modified.map(Format.date.string) ?? ""
+        case .created:
+            cell.textField?.stringValue = item.created.map(Format.date.string) ?? ""
+        case .ext:
+            cell.textField?.stringValue = item.fileExtension
         case .type:
             cell.textField?.stringValue = item.typeDescription
         case .size:
@@ -565,6 +756,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        if menu === headerMenu { fillHeaderMenu(); return }
         guard let browser else { return }
         let row = mode == .details ? table.clickedRow : collection.clickedIndex
         if row >= 0, !selectedIndexes.contains(row) {

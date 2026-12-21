@@ -12,9 +12,13 @@ final class DirectoryWatcher {
         let src = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: fd, eventMask: [.write, .delete, .rename, .extend, .attrib, .link], queue: .main)
         src.setEventHandler { [weak self] in
-            self?.pending?.cancel()
-            let work = DispatchWorkItem(block: onChange)
-            self?.pending = work
+            // Nicht bei jedem Ereignis neu warten: Sonst käme während langer Schreibvorgänge nie eine Meldung.
+            guard let self, self.pending == nil else { return }
+            let work = DispatchWorkItem { [weak self] in
+                self?.pending = nil
+                onChange()
+            }
+            self.pending = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
         }
         src.setCancelHandler { close(fd) }

@@ -15,7 +15,7 @@ final class WindowManager {
 
     @discardableResult
     func newWindow(url: URL?) -> BrowserWindowController {
-        let wc = BrowserWindowController(url: url ?? FileManager.default.homeDirectoryForCurrentUser)
+        let wc = BrowserWindowController(url: url ?? Preferences.startFolder)
         controllers.append(wc)
         if let frame = Preferences.lastWindowFrame, let window = wc.window {
             window.setFrame(frame, display: false)
@@ -64,7 +64,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     init(url: URL) {
         browser = BrowserViewController(initialURL: url)
-        let window = NSWindow(
+        let window = BrowserWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1100, height: 680),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false)
@@ -75,6 +75,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         window.setContentSize(NSSize(width: 1100, height: 680))
         super.init(window: window)
         window.delegate = self
+        window.acceptFileDrops()
         browser.titleDidChange = { [weak window] title, url in
             window?.title = title
             window?.representedURL = url
@@ -94,7 +95,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     /// Wird vom "+"-Knopf der Tab-Leiste und von ⌘T aufgerufen.
     override func newWindowForTab(_ sender: Any?) {
-        WindowManager.shared.newTab(from: self, url: browser.currentURL)
+        WindowManager.shared.newTab(from: self, url: Preferences.newTabsOpenStartFolder ? Preferences.startFolder
+                                                                                        : browser.currentURL)
     }
 
     @objc func newTab(_ sender: Any?) {

@@ -34,7 +34,7 @@ Damit macOS nach einem Neubau nicht erneut nach Ordnerzugriff fragt, einmalig ei
 ./make-signing-identity.sh
 ```
 
-Tests (Kopieren, Verschieben, Löschen, Rückgängig, ZIP, Sortierung, Sitzung) laufen in einem Wegwerf-Ordner
+Tests (Dateifunktionen, Rückgängig, ZIP, Aktualisierung, Suche, Tabs, Spalten, Sitzung) laufen in einem Wegwerf-Ordner
 und brauchen ein installiertes Xcode:
 
 ```bash
@@ -45,7 +45,7 @@ GitHub Actions führt bei jedem Push die Tests aus, baut die App und stellt die 
 Ein neues Release mit DMG entsteht automatisch durch einen Versions-Tag:
 
 ```bash
-git tag v0.4 && git push origin v0.4
+git tag v0.5 && git push origin v0.5
 ```
 
 Das App-Icon wird von `Resources/make-icon.swift` gezeichnet. Nach Änderungen neu erzeugen:
@@ -64,6 +64,11 @@ swift Resources/make-icon.swift Resources && iconutil -c icns Resources/AppIcon.
 - **ZIP:** Komprimieren und „Alle extrahieren“ im Kontextmenü.
 - **Laufwerke** im Navigationsbereich mit freiem Speicher und Auswerfen-Knopf.
 - **Sitzung:** Fenster, Tabs und Ordner sind nach einem Neustart wieder da.
+- **Suche:** Tippen filtert den Ordner. Enter durchsucht alle Unterordner nach Namen und, über Spotlight, nach Dateiinhalten.
+- **Dateien auf Tabs ziehen:** Ablegen legt sie in den Ordner des Tabs, kurzes Verweilen wechselt zu ihm.
+- **Spalten** der Detailansicht per Rechtsklick auf den Spaltenkopf wählen (auch „Erstellt“ und „Erweiterung“);
+  Auswahl, Reihenfolge und Breite bleiben gespeichert.
+- **Einstellungen** (⌘,): Startordner, Verhalten beim Start und bei neuen Tabs, Dateiendungen, Suche in Inhalten.
 - Ordner werden im Hintergrund geladen, Löschen läuft im Hintergrund: Die Oberfläche friert nicht ein.
 
 ## Tastenkürzel (Windows-Logik)
@@ -92,6 +97,7 @@ swift Resources/make-icon.swift Resources && iconutil -c icns Resources/AppIcon.
 | Strg+Umschalt+1/2/3/5/6/7/8 | dieselben Ansichten mit Windows-Kürzeln |
 | Alt+P | Vorschaufenster ein/aus |
 | Strg+Z / Strg+Y | Rückgängig / Wiederholen |
+| ⌘, | Einstellungen |
 | Strg oder ⌘ + Mausrad | Symbole größer/kleiner |
 
 Auf MacBook-Tastaturen brauchen F-Tasten ggf. die fn-Taste.

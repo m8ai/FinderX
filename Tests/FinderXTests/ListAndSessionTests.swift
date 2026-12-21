@@ -8,6 +8,7 @@ final class ListAndSessionTests: XCTestCase {
 
     override func setUpWithError() throws {
         _ = NSApplication.shared
+        useTestPreferences()
         root = fm.temporaryDirectory.appendingPathComponent("FinderXTests-\(UUID().uuidString)")
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
     }

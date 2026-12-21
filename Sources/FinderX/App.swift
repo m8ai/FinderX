@@ -23,7 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSWindow.allowsAutomaticWindowTabbing = true
         didLaunch = true
         // Letzte Sitzung wiederherstellen; übergebene Ordner kommen als weitere Tabs dazu.
-        let restored = WindowManager.shared.restoreSession()
+        let restored = Preferences.restoresSession && WindowManager.shared.restoreSession()
         if !pendingOpenURLs.isEmpty {
             openURLs(pendingOpenURLs)
             pendingOpenURLs = []
@@ -68,6 +68,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func newWindow(_ sender: Any?) {
         WindowManager.shared.newWindow(url: nil)
+    }
+
+    @objc func showSettings(_ sender: Any?) {
+        SettingsWindowController.shared.showWindow(sender)
     }
 
     @objc func showAbout(_ sender: Any?) {

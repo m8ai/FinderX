@@ -12,6 +12,7 @@ final class BrowserTests: XCTestCase {
 
     override func setUpWithError() throws {
         _ = NSApplication.shared
+        useTestPreferences()
         root = fm.temporaryDirectory.appendingPathComponent("FinderXTests-\(UUID().uuidString)").resolvingSymlinksInPath()
         for d in ["a", "b", "Papierkorb"] {
             try fm.createDirectory(at: root.appendingPathComponent(d), withIntermediateDirectories: true)
@@ -92,6 +93,33 @@ final class BrowserTests: XCTestCase {
         XCTAssertEqual(names("Papierkorb"), ["1.txt"])
         FileUndoManager.shared.undo()
         shows(a, ["1.txt", "2.txt"])
+    }
+
+    /// Suchfeld mit Enter: Treffer aus Unterordnern samt Inhaltstreffern, danach zurück zum Ordner.
+    func testSearchFieldFindsAndReturns() throws {
+        let original = FolderSearch.spotlight
+        defer { FolderSearch.spotlight = original }
+        FolderSearch.spotlight = { expression, folder in
+            expression.contains("kMDItemTextContent") ? [folder + "/b/inhalt.txt"] : []
+        }
+        try Data("x".utf8).write(to: root.appendingPathComponent("b/inhalt.txt"))
+        let b = open("")
+        defer { b.tearDown() }
+        func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
+        let field = all(b.view).compactMap { $0 as? NSSearchField }.first!
+        field.stringValue = "1.t"
+        field.sendAction(field.action, to: field.target)
+        XCTAssertTrue(b.isSearching)
+        shows(b, ["1.txt", "inhalt.txt"])
+        waitFor { all(b.view).contains { ($0 as? NSTextField)?.stringValue == "Suche beendet · 1 nur im Inhalt gefunden" } }
+        XCTAssertTrue(all(b.view).contains { ($0 as? NSTextField)?.stringValue == "Suche beendet · 1 nur im Inhalt gefunden" })
+        Preferences.searchesContents = false
+        field.sendAction(field.action, to: field.target)
+        shows(b, ["1.txt"])
+        field.stringValue = ""
+        field.sendAction(field.action, to: field.target)
+        XCTAssertFalse(b.isSearching)
+        shows(b, ["Papierkorb", "a", "b"])
     }
 
     /// Bei langen Vorgängen erscheint das Fortschrittsfenster, Abbrechen kommt beim Vorgang an.

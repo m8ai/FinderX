@@ -6,8 +6,10 @@ final class FileItem {
     let url: URL
     /// Tatsächlicher Dateiname auf der Platte.
     let name: String
-    /// Angezeigter Name (bei Ordnern der lokalisierte, z. B. "Dokumente").
-    let displayName: String
+    /// Name ohne bekannte Dateiendung bzw. der lokalisierte Ordnername (z. B. "Dokumente").
+    private let shortName: String
+    /// Stand auf der Platte beim Einlesen; daran erkennt `load`, ob sich ein Eintrag geändert hat.
+    private let stamp: Stamp?
     let isDirectory: Bool
     let isPackage: Bool
     let isSymlink: Bool
@@ -19,6 +21,14 @@ final class FileItem {
     let contentType: UTType?
     /// Asynchron berechnete Ordnergröße.
     var folderSize: Int64?
+
+    /// Angezeigter Name. Dateiendungen lassen sich in den Einstellungen ausblenden.
+    var displayName: String { isDirectory || !Preferences.showExtensions ? shortName : name }
+
+    /// War die Datei beim Einlesen vorhanden?
+    var exists: Bool { stamp != nil }
+
+    var fileExtension: String { isFolder ? "" : url.pathExtension }
 
     /// Ordner, in den man hineinnavigieren kann (Pakete wie .app zählen als Datei).
     var isFolder: Bool { isDirectory && !isPackage }
@@ -34,6 +44,7 @@ final class FileItem {
 
     init(url: URL) {
         self.url = url
+        stamp = Stamp(url) // vor den Eigenschaften: Ändert sich dazwischen etwas, wird später neu gelesen
         let v = try? url.resourceValues(forKeys: Self.resourceKeySet)
         name = url.lastPathComponent
         isSymlink = v?.isSymbolicLink ?? false
@@ -52,22 +63,59 @@ final class FileItem {
         typeDescription = v?.localizedTypeDescription ?? (dir ? "Ordner" : "Datei")
         contentType = v?.contentType
         if dir, let localized = v?.localizedName, !localized.isEmpty {
-            displayName = localized
+            shortName = localized
+        } else if !dir, let type = contentType, !type.isDynamic, !url.pathExtension.isEmpty {
+            shortName = (name as NSString).deletingPathExtension
         } else {
-            displayName = name
+            shortName = name
         }
     }
 
     var icon: NSImage { IconCache.shared.icon(for: self) }
 
-    /// Liest den Inhalt eines Ordners.
-    static func load(directory: URL, showHidden: Bool) throws -> [FileItem] {
+    /// Liest den Inhalt eines Ordners. Einträge aus `known` (demselben Ordner), die sich auf der Platte
+    /// nicht geändert haben, werden wiederverwendet: Das spart fast die ganze Arbeit und zeigt der Liste,
+    /// welche Zeilen gleich geblieben sind.
+    static func load(directory: URL, showHidden: Bool, reusing known: [FileItem] = []) throws -> [FileItem] {
+        if !known.isEmpty {
+            let byName = Dictionary(known.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+            let urls = try FileManager.default.contentsOfDirectory(
+                at: directory, includingPropertiesForKeys: nil, options: showHidden ? [] : [.skipsHiddenFiles])
+            return urls.map { url in
+                if let old = byName[url.lastPathComponent], let stamp = old.stamp, stamp == Stamp(url) { return old }
+                return FileItem(url: url)
+            }
+        }
         let urls = try FileManager.default.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: resourceKeys,
             options: showHidden ? [] : [.skipsHiddenFiles]
         )
         return urls.map(FileItem.init)
+    }
+}
+
+/// Kennwerte einer Datei aus lstat(2). `ctime` ändert sich bei jeder Änderung an Inhalt, Rechten oder Attributen.
+private struct Stamp: Equatable {
+    let device: dev_t, inode: ino_t, size: off_t
+    let modified: Int, modifiedNano: Int, changed: Int, changedNano: Int
+    /// Bei Symlinks zusätzlich die Art des Ziels (0, wenn es fehlt).
+    let targetMode: mode_t
+
+    init?(_ url: URL) {
+        var st = stat(), target = stat()
+        var isLink = false
+        let ok = url.withUnsafeFileSystemRepresentation { path -> Bool in
+            guard let path, lstat(path, &st) == 0 else { return false }
+            isLink = st.st_mode & S_IFMT == S_IFLNK
+            if isLink { _ = stat(path, &target) }
+            return true
+        }
+        guard ok else { return nil }
+        device = st.st_dev; inode = st.st_ino; size = st.st_size
+        modified = st.st_mtimespec.tv_sec; modifiedNano = st.st_mtimespec.tv_nsec
+        changed = st.st_ctimespec.tv_sec; changedNano = st.st_ctimespec.tv_nsec
+        targetMode = isLink ? target.st_mode : st.st_mode
     }
 }
 

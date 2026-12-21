@@ -20,13 +20,18 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
     private var pendingURL: URL?
     private var loadGeneration = 0
     private var isLoading = false
+    /// Inhalt des aktuellen Ordners, damit ein erneutes Laden nur Änderungen lesen muss.
+    private var folderItems: [FileItem] = []
+    /// Ein Ladevorgang läuft; weitere Änderungen auf der Platte werden danach nachgeholt.
+    private var loadInFlight = false
+    private var refreshAgain = false
     private var backButton: NSButton!
     private var forwardButton: NSButton!
     private var upButton: NSButton!
 
     private let watcher = DirectoryWatcher()
     private var watchedURL: URL?
-    private var searchToken: CancelToken?
+    private var search: FolderSearch?
     private(set) var isSearching = false
     private var observers: [NSObjectProtocol] = []
     private var didInitialLayout = false
@@ -156,7 +161,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         watcher.stop()
         watchedURL = nil
         fileList.cancelFolderSizes()
-        searchToken?.cancel()
+        search?.cancel()
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         if QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(), panel.isVisible,
@@ -245,8 +250,9 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
 
     /// Lädt einen Ordner im Hintergrund. `completion` meldet Erfolg; überholte Ladevorgänge melden nichts.
     private func loadDirectory(_ url: URL, select: [URL]? = nil, keepSelection: Bool = false,
-                               initial: Bool = false, completion: ((Bool) -> Void)? = nil) {
+                               initial: Bool = false, reuse: Bool = true, completion: ((Bool) -> Void)? = nil) {
         loadGeneration += 1
+        loadInFlight = true
         let generation = loadGeneration
         let showHidden = Preferences.showHidden
         let isNewFolder = url != currentURL || initial
@@ -257,10 +263,12 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
                 self.statusBar.setActivity("„\(Format.displayName(url))“ wird geladen …")
             }
         }
+        let known = reuse && !isNewFolder ? folderItems : []
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Result { try FileItem.load(directory: url, showHidden: showHidden) }
+            let result = Result { try FileItem.load(directory: url, showHidden: showHidden, reusing: known) }
             DispatchQueue.main.async {
                 guard let self, generation == self.loadGeneration else { return }
+                self.loadInFlight = false
                 if isNewFolder {
                     self.isLoading = false
                     self.statusBar.setActivity(nil)
@@ -270,9 +278,14 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
                     if isNewFolder { self.showAccessError(url, error) }
                     completion?(false)
                 case .success(let items):
-                    self.apply(url, items: items, select: select, keepSelection: keepSelection)
+                    if keepSelection, select == nil, !isNewFolder, self.fileList.isRenaming {
+                        self.refreshAgain = true // laufendes Umbenennen nicht stören, danach nachholen
+                    } else {
+                        self.apply(url, items: items, select: select, keepSelection: keepSelection)
+                    }
                     completion?(true)
                 }
+                if self.refreshAgain { self.directoryChangedOnDisk() }
             }
         }
     }
@@ -282,8 +295,10 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
             fileList.cancelFolderSizes()
             searchField.stringValue = ""
             fileList.filter = ""
+            refreshAgain = false
         }
         currentURL = url
+        folderItems = items
         fileList.setMode(Preferences.viewMode(for: url))
         fileList.setItems(items, select: select, keepSelection: keepSelection)
         addressBar.setURL(url)
@@ -298,7 +313,8 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         selectionChanged()
     }
 
-    func reloadDirectory(select: [URL]? = nil, keepSelection: Bool = false, completion: (() -> Void)? = nil) {
+    func reloadDirectory(select: [URL]? = nil, keepSelection: Bool = false, reuse: Bool = true,
+                         completion: (() -> Void)? = nil) {
         guard !isSearching else { return }
         if !FileManager.default.fileExists(atPath: currentURL.path) {
             // Ordner wurde gelöscht oder umbenannt: zum nächsten existierenden Elternordner.
@@ -307,14 +323,19 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
             navigate(to: u, recordHistory: false)
             return
         }
-        loadDirectory(currentURL, select: select, keepSelection: select == nil ? keepSelection : false) { ok in
+        loadDirectory(currentURL, select: select, keepSelection: select == nil ? keepSelection : false,
+                      reuse: reuse) { ok in
             if ok { completion?() }
         }
     }
 
     private func directoryChangedOnDisk() {
-        guard !fileList.isRenaming else { return }
-        reloadDirectory(keepSelection: true)
+        refreshAgain = fileList.isRenaming || loadInFlight
+        if !refreshAgain { reloadDirectory(keepSelection: true) }
+    }
+
+    func renameDidEnd() {
+        if refreshAgain { directoryChangedOnDisk() }
     }
 
     private func showAccessError(_ url: URL, _ error: Error) {
@@ -363,6 +384,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         }
         sidebar.reload()
         if !Preferences.computeFolderSizes { fileList.cancelFolderSizes() }
+        fileList.refreshAll()
         reloadDirectory(keepSelection: true)
     }
 
@@ -458,9 +480,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
 
     /// Enter im Suchfeld: rekursive Suche in allen Unterordnern.
     private func deepSearch(_ query: String) {
-        searchToken?.cancel()
-        let token = CancelToken()
-        searchToken = token
+        search?.cancel()
         isSearching = true
         fileList.filter = ""
         fileList.isSearchResults = true
@@ -471,46 +491,22 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         updateTitle()
         updateCommandState()
 
-        let root = currentURL
-        let showHidden = Preferences.showHidden
-        let limit = 5000
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let options: FileManager.DirectoryEnumerationOptions = showHidden ? [.skipsPackageDescendants]
-                : [.skipsHiddenFiles, .skipsPackageDescendants]
-            guard let e = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [],
-                                                         options: options, errorHandler: { _, _ in true }) else { return }
-            var batch: [FileItem] = []
-            var count = 0
-            var lastFlush = Date()
-            func flush() {
-                let b = batch
-                batch = []
-                lastFlush = Date()
-                DispatchQueue.main.async {
-                    guard !token.isCancelled, let self else { return }
-                    self.fileList.appendItems(b)
-                }
-            }
-            for case let url as URL in e {
-                if token.isCancelled { return }
-                if url.lastPathComponent.localizedCaseInsensitiveContains(query) {
-                    batch.append(FileItem(url: url))
-                    count += 1
-                    if count >= limit { break }
-                }
-                if !batch.isEmpty && Date().timeIntervalSince(lastFlush) > 0.3 { flush() }
-            }
-            flush()
-            DispatchQueue.main.async {
-                guard !token.isCancelled, let self else { return }
-                self.statusBar.setActivity(count >= limit ? "Suche beendet (auf \(limit) Treffer begrenzt)" : "Suche beendet")
-            }
-        }
+        let search = FolderSearch(
+            root: currentURL, query: query, showHidden: Preferences.showHidden, contents: Preferences.searchesContents,
+            onItems: { [weak self] in self?.fileList.appendItems($0) },
+            onFinish: { [weak self] result in
+                var text = "Suche beendet"
+                if result.limited { text += " (auf \(FolderSearch.limit) Treffer begrenzt)" }
+                if result.contentOnly > 0 { text += " · \(result.contentOnly) nur im Inhalt gefunden" }
+                self?.statusBar.setActivity(text, busy: false)
+            })
+        self.search = search
+        search.start()
     }
 
     private func endSearch(reload: Bool) {
-        searchToken?.cancel()
-        searchToken = nil
+        search?.cancel()
+        search = nil
         guard isSearching else { return }
         isSearching = false
         fileList.isSearchResults = false
@@ -632,7 +628,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
     @objc func copyPath(_ sender: Any?) {
         let urls = fileList.selectedURLs
         Actions.copyPaths(urls.isEmpty ? [currentURL] : urls)
-        statusBar.setActivity("Pfad kopiert")
+        statusBar.setActivity("Pfad kopiert", busy: false)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             self?.statusBar.setActivity(nil)
         }
@@ -663,7 +659,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         if isSearching, !searchField.stringValue.isEmpty {
             deepSearch(searchField.stringValue)
         } else {
-            reloadDirectory(keepSelection: true)
+            reloadDirectory(keepSelection: true, reuse: false)
         }
         sidebar.reload()
     }
@@ -752,6 +748,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         guard FileUndoManager.shared.canRedo else { NSSound.beep(); return }
         FileUndoManager.shared.redo()
     }
+    @objc func toggleExtensions(_ sender: Any?) { Preferences.showExtensions.toggle() }
     @objc func toggleFolderSizes(_ sender: Any?) { Preferences.computeFolderSizes.toggle() }
     @objc func toggleSidebar(_ sender: Any?) { Preferences.showSidebar.toggle() }
 
@@ -773,7 +770,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
     @objc func sortBy(_ sender: Any?) {
         guard let raw = (sender as? NSMenuItem)?.representedObject as? String, let col = FileColumn(rawValue: raw) else { return }
         // Größe und Datum zuerst absteigend, wie im Explorer.
-        let asc = col == fileList.sortKey ? fileList.ascending : !(col == .size || col == .modified)
+        let asc = col == fileList.sortKey ? fileList.ascending : !(col == .size || col == .modified || col == .created)
         fileList.setSort(col, ascending: asc)
     }
 
@@ -822,6 +819,9 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
             return count > 0
         case #selector(toggleHidden(_:)):
             item.state = Preferences.showHidden ? .on : .off
+            return true
+        case #selector(toggleExtensions(_:)):
+            item.state = Preferences.showExtensions ? .on : .off
             return true
         case #selector(toggleFolderSizes(_:)):
             item.state = Preferences.computeFolderSizes ? .on : .off

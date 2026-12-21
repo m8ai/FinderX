@@ -234,6 +234,8 @@ final class CommandBar: NSView {
                        state: Preferences.showPreviewPane))
         m.addItem(item("Ausgeblendete Elemente", "eye.slash", #selector(BrowserViewController.toggleHidden(_:)),
                        state: Preferences.showHidden))
+        m.addItem(item("Dateiendungen", "textformat", #selector(BrowserViewController.toggleExtensions(_:)),
+                       state: Preferences.showExtensions))
         m.addItem(item("Ordnergrößen berechnen", "scalemass", #selector(BrowserViewController.toggleFolderSizes(_:)),
                        state: Preferences.computeFolderSizes))
         m.addItem(.separator())
@@ -258,6 +260,10 @@ final class CommandBar: NSView {
         m.addItem(item("An Schnellzugriff anheften", "pin", #selector(BrowserViewController.pinToQuickAccess(_:))))
         m.addItem(.separator())
         m.addItem(item("Endgültig löschen …", "trash.slash", #selector(BrowserViewController.deletePermanently(_:))))
+        m.addItem(.separator())
+        let settings = item("Einstellungen …", "gearshape", #selector(AppDelegate.showSettings(_:)))
+        settings.target = nil // gehört der App, nicht dem Tab
+        m.addItem(settings)
         pop(m, under: sender)
     }
 }
@@ -300,8 +306,8 @@ final class StatusBar: NSView {
 
     func setInfo(_ text: String) { left.stringValue = text }
 
-    func setActivity(_ text: String?) {
+    func setActivity(_ text: String?, busy: Bool = true) {
         right.stringValue = text ?? ""
-        if text == nil { spinner.stopAnimation(nil) } else { spinner.startAnimation(nil) }
+        if text == nil || !busy { spinner.stopAnimation(nil) } else { spinner.startAnimation(nil) }
     }
 }

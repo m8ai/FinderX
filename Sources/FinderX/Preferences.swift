@@ -3,11 +3,60 @@ import AppKit
 /// App-weite Einstellungen. Änderungen werden per Notification an alle Tabs verteilt.
 enum Preferences {
     static let didChange = Notification.Name("FinderXPreferencesDidChange")
-    private static let defaults = UserDefaults.standard
+    static var defaults = UserDefaults.standard // in Tests durch einen eigenen Speicher ersetzt
 
     static var showHidden: Bool {
         get { defaults.bool(forKey: "showHidden") }
         set { defaults.set(newValue, forKey: "showHidden"); notify() }
+    }
+
+    /// Dateiendungen anzeigen. Wird beim Sortieren sehr oft gefragt, daher zwischengespeichert.
+    static var showExtensions: Bool = defaults.object(forKey: "showExtensions") as? Bool ?? true {
+        didSet { defaults.set(showExtensions, forKey: "showExtensions"); notify() }
+    }
+
+    /// Beim Start Fenster und Tabs der letzten Sitzung öffnen (sonst den Startordner).
+    static var restoresSession: Bool {
+        get { defaults.object(forKey: "restoresSession") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "restoresSession"); notify() }
+    }
+
+    /// Neue Tabs zeigen den Startordner statt des aktuellen Ordners.
+    static var newTabsOpenStartFolder: Bool {
+        get { defaults.bool(forKey: "newTabsOpenStartFolder") }
+        set { defaults.set(newValue, forKey: "newTabsOpenStartFolder"); notify() }
+    }
+
+    /// Ordner für neue Fenster. Gibt es ihn (gerade) nicht, gilt der Benutzerordner.
+    static var startFolder: URL {
+        get {
+            if let path = defaults.string(forKey: "startFolder"), Session.isFolder(path) {
+                return URL(fileURLWithPath: path, isDirectory: true)
+            }
+            return FileManager.default.homeDirectoryForCurrentUser
+        }
+        set { defaults.set(newValue.path, forKey: "startFolder"); notify() }
+    }
+
+    /// Die Suche mit Enter findet auch Dateien, in deren Inhalt der Begriff steht (über Spotlight).
+    static var searchesContents: Bool {
+        get { defaults.object(forKey: "searchesContents") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "searchesContents"); notify() }
+    }
+
+    static let columnsDidChange = Notification.Name("FinderXColumnsDidChange")
+
+    /// Spalten der Detailansicht, für alle Ordner gleich.
+    static var columns: [ColumnState] {
+        get {
+            let saved = defaults.data(forKey: "columns").flatMap { try? JSONDecoder().decode([ColumnState].self, from: $0) }
+            return ColumnState.complete(saved ?? [])
+        }
+        set {
+            guard newValue != columns else { return }
+            defaults.set(try? JSONEncoder().encode(newValue), forKey: "columns")
+            NotificationCenter.default.post(name: columnsDidChange, object: nil)
+        }
     }
 
     static var computeFolderSizes: Bool {

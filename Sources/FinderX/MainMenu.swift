@@ -9,6 +9,8 @@ enum MainMenu {
         let app = submenu(main, "FinderX")
         app.addItem(item("Über FinderX", #selector(AppDelegate.showAbout(_:))))
         app.addItem(.separator())
+        app.addItem(item("Einstellungen …", #selector(AppDelegate.showSettings(_:)), ","))
+        app.addItem(.separator())
         let services = NSMenu(title: "Dienste")
         let servicesItem = NSMenuItem(title: "Dienste", action: nil, keyEquivalent: "")
         servicesItem.submenu = services
@@ -68,6 +70,7 @@ enum MainMenu {
         }
         view.addItem(.separator())
         view.addItem(item("Ausgeblendete Elemente", #selector(BrowserViewController.toggleHidden(_:)), ".", [.command, .shift]))
+        view.addItem(item("Dateiendungen", #selector(BrowserViewController.toggleExtensions(_:))))
         view.addItem(item("Ordnergrößen berechnen", #selector(BrowserViewController.toggleFolderSizes(_:))))
         view.addItem(item("Navigationsbereich", #selector(BrowserViewController.toggleSidebar(_:)), "s", [.command, .option]))
         view.addItem(item("Vorschaufenster", #selector(BrowserViewController.togglePreviewPane(_:)), "p", [.command, .option]))
