@@ -51,31 +51,49 @@ final class FolderSizeCalculator {
         return q
     }()
     private var cache: [URL: (size: Int64, files: Int, folders: Int, date: Date)] = [:]
-    private var token = CancelToken()
+
+    /// Eine laufende Berechnung und alle Listen (Tabs), die auf das Ergebnis warten.
+    private final class Job {
+        let token = CancelToken()
+        var waiting: [ObjectIdentifier: (Int64) -> Void] = [:]
+    }
+    private var jobs: [URL: Job] = [:]
 
     func cachedSize(_ url: URL) -> Int64? {
         guard let entry = cache[url], Date().timeIntervalSince(entry.date) < 120 else { return nil }
         return entry.size
     }
 
-    /// Bricht alle laufenden Berechnungen ab (z. B. beim Ordnerwechsel).
-    func cancelAll() {
-        token.cancel()
-        token = CancelToken()
-        queue.cancelAllOperations()
+    /// `owner` (ein Tab) will keine Ergebnisse mehr. Andere Tabs bleiben unberührt;
+    /// Berechnungen, auf die niemand mehr wartet, werden abgebrochen.
+    func cancel(owner: AnyObject) {
+        for (url, job) in jobs {
+            guard job.waiting.removeValue(forKey: ObjectIdentifier(owner)) != nil, job.waiting.isEmpty else { continue }
+            job.token.cancel()
+            jobs[url] = nil
+        }
     }
 
-    func calculate(_ url: URL, completion: @escaping (Int64) -> Void) {
-        let token = self.token
+    /// Nur vom Main-Thread aufrufen. Läuft für den Ordner schon eine Berechnung, wird sie mitbenutzt.
+    func calculate(_ url: URL, owner: AnyObject, completion: @escaping (Int64) -> Void) {
+        if let job = jobs[url] {
+            job.waiting[ObjectIdentifier(owner)] = completion
+            return
+        }
+        let job = Job()
+        job.waiting[ObjectIdentifier(owner)] = completion
+        jobs[url] = job
         queue.addOperation {
-            guard let result = Self.measure(url, token: token) else { return }
+            let result = job.token.isCancelled ? nil : Self.measure(url, token: job.token)
             DispatchQueue.main.async {
+                if self.jobs[url] === job { self.jobs[url] = nil }
+                guard let result else { return }
                 if self.cache.count > 5000 {
                     let now = Date()
                     self.cache = self.cache.filter { now.timeIntervalSince($0.value.date) < 120 }
                 }
                 self.cache[url] = (result.size, result.files, result.folders, Date())
-                if !token.isCancelled { completion(result.size) }
+                job.waiting.values.forEach { $0(result.size) }
             }
         }
     }

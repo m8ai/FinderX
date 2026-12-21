@@ -1,21 +1,54 @@
 import AppKit
 
-/// Callback für copyfile(): meldet kopierte Bytes und prüft auf Abbruch.
-private let copyCallback: copyfile_callback_t = { what, stage, state, src, _, ctx in
+/// Callback für copyfile(): meldet kopierte Bytes, prüft auf Abbruch und merkt sich jeden Fehler.
+/// Fehler dürfen nie still übergangen werden, sonst löscht "Verschieben" Originale ohne vollständige Kopie.
+private let copyCallback: copyfile_callback_t = { what, stage, state, src, dst, ctx in
+    let code = errno
     guard let ctx else { return COPYFILE_CONTINUE }
-    let progress = Unmanaged<JobProgress>.fromOpaque(ctx).takeUnretainedValue()
-    if progress.isCancelled { return COPYFILE_QUIT }
-    if what == COPYFILE_COPY_DATA && stage == COPYFILE_PROGRESS {
-        var copied: off_t = 0
-        copyfile_state_get(state, UInt32(COPYFILE_STATE_COPIED), &copied)
-        progress.setCurrent(bytes: Int64(copied))
+    let job = Unmanaged<CopyJob>.fromOpaque(ctx).takeUnretainedValue()
+    if job.progress.isCancelled { return COPYFILE_QUIT }
+    if what == COPYFILE_COPY_DATA {
+        if stage == COPYFILE_PROGRESS {
+            var copied: off_t = 0
+            copyfile_state_get(state, UInt32(COPYFILE_STATE_COPIED), &copied)
+            job.progress.setCurrent(bytes: Int64(copied))
+        } else if stage == COPYFILE_ERR {
+            job.record(src, dst, code)
+            return COPYFILE_QUIT // beendet nur diese Datei; danach folgt COPYFILE_RECURSE_ERROR
+        }
+    } else if what == COPYFILE_RECURSE_ERROR || (what == COPYFILE_RECURSE_FILE && stage == COPYFILE_ERR) {
+        job.record(src, dst, code)
+        return job.mayContinue ? COPYFILE_SKIP : COPYFILE_QUIT
     } else if what == COPYFILE_RECURSE_FILE && stage == COPYFILE_FINISH, let src {
         var st = stat()
-        if lstat(src, &st) == 0 { progress.addDone(bytes: Int64(st.st_size)) }
-    } else if what == COPYFILE_RECURSE_ERROR || what == COPYFILE_COPY_DATA && stage == COPYFILE_ERR {
-        return COPYFILE_SKIP
+        if lstat(src, &st) == 0 { job.progress.addDone(bytes: Int64(st.st_size)) }
     }
     return COPYFILE_CONTINUE
+}
+
+/// Zustand eines copyfile()-Aufrufs. Wird nur auf dem Arbeits-Thread benutzt.
+private final class CopyJob {
+    struct Failure { let source: String; let destination: String?; let code: Int32 }
+    let progress: JobProgress
+    /// Beim Kopieren einzelne unlesbare Dateien auslassen (und melden); beim Verschieben nie.
+    let skipsUnreadable: Bool
+    private(set) var failures: [Failure] = []
+
+    init(progress: JobProgress, skipsUnreadable: Bool) {
+        self.progress = progress
+        self.skipsUnreadable = skipsUnreadable
+    }
+
+    func record(_ src: UnsafePointer<CChar>?, _ dst: UnsafePointer<CChar>?, _ code: Int32) {
+        let path = src.map { String(cString: $0) } ?? ""
+        guard !failures.contains(where: { $0.source == path }) else { return }
+        failures.append(Failure(source: path, destination: dst.map { String(cString: $0) }, code: code))
+    }
+
+    /// Nur Probleme mit einzelnen Quelldateien sind überspringbar, nicht z. B. ein volles Ziel.
+    var mayContinue: Bool {
+        skipsUnreadable && failures.allSatisfy { [EACCES, EPERM, ENOTSUP, ENOENT].contains($0.code) }
+    }
 }
 
 /// Dateioperationen: Kopieren, Verschieben, Löschen, Umbenennen, Neu anlegen, ZIP.
@@ -26,17 +59,63 @@ enum FileOps {
 
     enum Conflict { case replace, skip, keepBoth }
 
+    // Austauschbar, damit die Tests ohne Dialoge und ohne den echten Papierkorb laufen.
+    static var resolveConflict: (String) -> (Conflict, Bool) = askConflict
+    static var reportError: (String) -> Void = presentError
+    /// Legt ein Element in den Papierkorb und liefert seinen neuen Ort.
+    static var moveToTrash: (URL) throws -> URL? = { url in
+        var result: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &result)
+        return result as URL?
+    }
+
     private struct Step {
         let source: URL
         let destination: URL
         let replace: Bool
     }
 
+    private struct Failed: LocalizedError {
+        let errorDescription: String?
+        init(_ text: String) { errorDescription = text }
+    }
+
+    // MARK: Pfade
+
+    /// Gibt es an diesem Ort etwas? (Anders als fileExists auch bei Symlinks ins Leere.)
+    static func exists(_ url: URL) -> Bool {
+        var st = stat()
+        return lstat(url.path, &st) == 0
+    }
+
+    /// Echter Ort eines Ordners: Symlinks aufgelöst, Groß-/Kleinschreibung wie auf der Platte.
+    private static func realPath(ofFolder url: URL) -> String {
+        let r = url.resolvingSymlinksInPath()
+        return (try? r.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath) ?? r.path
+    }
+
+    /// Echter Ort eines Elements; das Element selbst wird nicht verfolgt, falls es ein Symlink ist.
+    private static func realPath(of url: URL) -> String {
+        let parent = realPath(ofFolder: url.deletingLastPathComponent())
+        return (parent == "/" ? "" : parent) + "/" + url.lastPathComponent
+    }
+
+    private static func isInside(_ path: String, _ folder: String) -> Bool {
+        path == folder || path.hasPrefix(folder == "/" ? "/" : folder + "/")
+    }
+
+    /// Ordner (keine Pakete) haben keine Dateiendung: "Projekt v1.2" bleibt ganz.
+    private static func isPlainFolder(_ url: URL) -> Bool {
+        let v = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+        return v?.isDirectory == true && v?.isPackage != true
+    }
+
     // MARK: Namen
 
     /// Liefert einen freien Namen im Ordner: "Name", "Name (2)", "Name (3)" …
     /// Mit `suffix` z. B. "Name - Kopie", "Name - Kopie (2)".
-    static func availableURL(in dir: URL, base: String, ext: String, suffix: String = "") -> URL {
+    /// `taken` enthält Namen (klein geschrieben), die in diesem Vorgang schon vergeben sind.
+    static func availableURL(in dir: URL, base: String, ext: String, suffix: String = "", taken: Set<String> = []) -> URL {
         func make(_ n: Int) -> URL {
             var name = base + suffix
             if n > 1 { name += " (\(n))" }
@@ -45,18 +124,19 @@ enum FileOps {
         }
         var n = 1
         var candidate = make(n)
-        while fm.fileExists(atPath: candidate.path) || (try? fm.destinationOfSymbolicLink(atPath: candidate.path)) != nil {
+        while exists(candidate) || taken.contains(candidate.lastPathComponent.lowercased()) {
             n += 1
             candidate = make(n)
         }
         return candidate
     }
 
-    static func availableURL(in dir: URL, for name: String, suffix: String = "") -> URL {
-        let url = URL(fileURLWithPath: name)
-        let ext = url.pathExtension
-        let base = ext.isEmpty ? name : url.deletingPathExtension().lastPathComponent
-        return availableURL(in: dir, base: base, ext: ext, suffix: suffix)
+    /// Freier Name für eine Kopie von `source` in `dir`.
+    static func availableURL(in dir: URL, for source: URL, suffix: String = "", taken: Set<String> = []) -> URL {
+        let name = source.lastPathComponent
+        let ext = isPlainFolder(source) ? "" : source.pathExtension
+        let base = ext.isEmpty ? name : source.deletingPathExtension().lastPathComponent
+        return availableURL(in: dir, base: base, ext: ext, suffix: suffix, taken: taken)
     }
 
     /// Verschieben/Umbenennen, auch wenn sich nur die Groß-/Kleinschreibung ändert.
@@ -64,7 +144,12 @@ enum FileOps {
         if src.path != dst.path, src.path.lowercased() == dst.path.lowercased() {
             let tmp = src.deletingLastPathComponent().appendingPathComponent(".finderx-\(UUID().uuidString)")
             try fm.moveItem(at: src, to: tmp)
-            try fm.moveItem(at: tmp, to: dst)
+            do {
+                try fm.moveItem(at: tmp, to: dst)
+            } catch {
+                try? fm.moveItem(at: tmp, to: src) // nicht unter dem Hilfsnamen liegen lassen
+                throw error
+            }
         } else {
             try fm.moveItem(at: src, to: dst)
         }
@@ -77,36 +162,48 @@ enum FileOps {
     static func transfer(_ sources: [URL], into dir: URL, move: Bool, window: NSWindow?,
                          completion: @escaping ([URL]) -> Void) {
         let target = dir.standardizedFileURL
+        let targetPath = realPath(ofFolder: target)
         var steps: [Step] = []
         var applyToAll: Conflict?
+        var taken: Set<String> = []
 
         for src in sources.map(\.standardizedFileURL) {
-            let parent = src.deletingLastPathComponent().standardizedFileURL
-            if target.path == src.path || target.path.hasPrefix(src.path + "/") {
+            let srcPath = realPath(of: src)
+            let sameFolder = realPath(ofFolder: src.deletingLastPathComponent()) == targetPath
+            if isInside(targetPath, srcPath) {
                 showError("„\(src.lastPathComponent)“ kann nicht in sich selbst kopiert oder verschoben werden.", window: window)
                 continue
             }
-            if move && parent.pathKey == target.pathKey { continue } // Verschieben in denselben Ordner: nichts zu tun
+            if move && sameFolder { continue } // Verschieben in denselben Ordner: nichts zu tun
 
             var dst = target.appendingPathComponent(src.lastPathComponent)
             var replace = false
-            if !move && parent.pathKey == target.pathKey {
-                dst = availableURL(in: target, for: src.lastPathComponent, suffix: " - Kopie")
-            } else if fm.fileExists(atPath: dst.path) {
+            if sameFolder {
+                dst = availableURL(in: target, for: src, suffix: " - Kopie", taken: taken)
+            } else if taken.contains(dst.lastPathComponent.lowercased()) {
+                // Zwei gleichnamige Quellen (z. B. aus Suchergebnissen): beide behalten.
+                dst = availableURL(in: target, for: src, taken: taken)
+            } else if exists(dst) {
                 let choice: Conflict
                 if let all = applyToAll {
                     choice = all
                 } else {
-                    let (c, forAll) = askConflict(name: src.lastPathComponent)
+                    let (c, forAll) = resolveConflict(src.lastPathComponent)
                     choice = c
                     if forAll { applyToAll = c }
                 }
                 switch choice {
                 case .skip: continue
-                case .replace: replace = true
-                case .keepBoth: dst = availableURL(in: target, for: src.lastPathComponent)
+                case .replace:
+                    if isInside(srcPath, realPath(of: dst)) {
+                        showError("„\(src.lastPathComponent)“ kann den Ordner nicht ersetzen, in dem es selbst liegt.", window: window)
+                        continue
+                    }
+                    replace = true
+                case .keepBoth: dst = availableURL(in: target, for: src, taken: taken)
                 }
             }
+            taken.insert(dst.lastPathComponent.lowercased())
             steps.append(Step(source: src, destination: dst, replace: replace))
         }
         guard !steps.isEmpty else { completion([]); return }
@@ -118,65 +215,122 @@ enum FileOps {
         panel.start()
 
         queue.async {
-            // Gesamtgröße ermitteln (für Prozent und Restzeit)
+            // Gesamtgröße ermitteln (für Prozent und Restzeit). Verschieben auf demselben
+            // Laufwerk ist nur ein Umbenennen und braucht das nicht.
             progress.beginItem("Größe wird ermittelt …")
+            let renames = steps.map { move && DropHelper.sameVolume($0.source, target) }
             var total: Int64 = 0
-            for s in steps where !progress.isCancelled {
+            for (s, isRename) in zip(steps, renames) where !isRename && !progress.isCancelled {
                 total += size(of: s.source, progress: progress)
             }
             progress.setTotals(bytes: total, items: steps.count)
 
             var errors: [String] = []
-            var done: [FileUndo.Move] = []
-            for step in steps {
+            var done: [URL] = []
+            var moves: [FileUndo.Move] = []     // alles in der Reihenfolge, in der es passiert ist
+            var replaced: [FileUndo.Move] = []  // ersetzte Elemente, jetzt im Papierkorb
+            for (step, isRename) in zip(steps, renames) {
                 if progress.isCancelled { break }
-                progress.beginItem(step.source.lastPathComponent)
+                let name = step.source.lastPathComponent
+                progress.beginItem(name)
+                var trashed: FileUndo.Move?
                 do {
-                    if step.replace {
-                        try fm.trashItem(at: step.destination, resultingItemURL: nil)
+                    if step.replace, let t = try moveToTrash(step.destination) {
+                        trashed = FileUndo.Move(from: step.destination, to: t)
                     }
-                    if move && DropHelper.sameVolume(step.source, step.destination.deletingLastPathComponent()) {
+                    if exists(step.destination) { throw CocoaError(.fileWriteFileExists) }
+                    if isRename {
                         try fm.moveItem(at: step.source, to: step.destination)
-                        progress.addDone(bytes: size(of: step.destination, progress: nil))
                     } else {
-                        try copy(step.source, to: step.destination, progress: progress)
-                        if move { try fm.removeItem(at: step.source) }
+                        let skipped = try copy(step.source, to: step.destination, progress: progress, skipsUnreadable: !move)
+                        errors += skipped.map { "Nicht kopiert: \($0)" }
+                        if move {
+                            // Erst löschen, wenn die Kopie vollständig ist.
+                            do { try fm.removeItem(at: step.source) } catch {
+                                errors.append("„\(name)“ wurde kopiert, aber das Original ließ sich nicht ganz löschen: \(error.localizedDescription)")
+                            }
+                        }
                     }
-                    done.append(FileUndo.Move(from: step.source, to: step.destination))
+                    if let trashed { moves.append(trashed); replaced.append(trashed) }
+                    moves.append(FileUndo.Move(from: step.source, to: step.destination))
+                    done.append(step.destination)
                 } catch {
-                    if !progress.isCancelled {
-                        errors.append("\(step.source.lastPathComponent): \(error.localizedDescription)")
+                    if !progress.isCancelled { errors.append("\(name): \(error.localizedDescription)") }
+                    // Ersetzen fehlgeschlagen oder abgebrochen: das alte Element zurückholen.
+                    if let trashed {
+                        do { try Self.move(trashed.to, to: trashed.from) } catch {
+                            errors.append("Das ersetzte Element „\(trashed.from.lastPathComponent)“ liegt noch im Papierkorb: \(error.localizedDescription)")
+                        }
                     }
                 }
                 progress.finishItem()
             }
             DispatchQueue.main.async {
                 panel.finish()
-                if !errors.isEmpty { showError(errors.joined(separator: "\n"), window: window) }
+                if !errors.isEmpty { showError(summary(errors), window: window) }
                 if move {
-                    FileUndo.registerMoves(done, name: "Verschieben")
+                    FileUndo.registerMoves(moves, name: "Verschieben")
                 } else {
-                    FileUndo.registerCreated(done.map(\.to), name: "Kopieren")
+                    FileUndo.registerCreated(done, replaced: replaced, name: "Kopieren")
                 }
-                completion(done.map(\.to))
+                completion(done)
             }
         }
     }
 
-    /// Kopiert mit copyfile() (APFS-Klone, Fortschritt, Abbruch). Bei Abbruch wird das halbe Ziel entfernt.
-    private static func copy(_ src: URL, to dst: URL, progress: JobProgress) throws {
+    /// Lange Fehlerlisten kürzen, damit der Dialog auf den Bildschirm passt.
+    private static func summary(_ errors: [String]) -> String {
+        let shown = errors.prefix(10).joined(separator: "\n")
+        return errors.count > 10 ? shown + "\n… und \(errors.count - 10) weitere" : shown
+    }
+
+    /// Kopiert mit copyfile() (APFS-Klone, Fortschritt, Abbruch) an einen freien Ort.
+    /// Bei Abbruch oder Fehler wird das halbe Ziel entfernt. Liefert die ausgelassenen Dateien
+    /// (nur mit `skipsUnreadable`), jeweils mit Grund.
+    private static func copy(_ src: URL, to dst: URL, progress: JobProgress, skipsUnreadable: Bool) throws -> [String] {
+        // Wichtig: Alles, was hier bei einem Fehler gelöscht wird, haben wir selbst angelegt.
+        guard !exists(dst) else { throw CocoaError(.fileWriteFileExists) }
+        let job = CopyJob(progress: progress, skipsUnreadable: skipsUnreadable)
         let state = copyfile_state_alloc()
         defer { copyfile_state_free(state) }
-        let ctx = Unmanaged.passUnretained(progress).toOpaque()
         copyfile_state_set(state, UInt32(COPYFILE_STATE_STATUS_CB), unsafeBitCast(copyCallback, to: UnsafeRawPointer.self))
-        copyfile_state_set(state, UInt32(COPYFILE_STATE_STATUS_CTX), ctx)
+        copyfile_state_set(state, UInt32(COPYFILE_STATE_STATUS_CTX), Unmanaged.passUnretained(job).toOpaque())
         let flags = copyfile_flags_t(COPYFILE_ALL | COPYFILE_RECURSIVE | COPYFILE_CLONE | COPYFILE_NOFOLLOW)
-        let result = withExtendedLifetime(progress) { copyfile(src.path, dst.path, state, flags) }
-        if result != 0 {
-            let code = errno
+        let (result, code) = withExtendedLifetime(job) { () -> (Int32, Int32) in
+            let r = copyfile(src.path, dst.path, state, flags)
+            return (r, errno)
+        }
+        if progress.isCancelled && result != 0 {
             try? fm.removeItem(at: dst)
-            if progress.isCancelled { throw CocoaError(.userCancelled) }
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+            throw CocoaError(.userCancelled)
+        }
+        // Ist das Element selbst betroffen (nicht nur eine Datei darin), ist nichts angekommen.
+        let failedItself = job.failures.contains { $0.source == src.path }
+        if result != 0 || failedItself || !(job.failures.isEmpty || job.mayContinue) {
+            try? fm.removeItem(at: dst)
+            guard let f = job.failures.first else { throw Failed(reason(code)) }
+            let file = URL(fileURLWithPath: f.source).lastPathComponent
+            throw Failed(file == src.lastPathComponent ? reason(f.code) : "„\(file)“: \(reason(f.code))")
+        }
+        return job.failures.map { f in
+            // Keine angefangenen Dateien liegen lassen.
+            if let d = f.destination {
+                var st = stat()
+                if lstat(d, &st) == 0, st.st_mode & S_IFMT != S_IFDIR { unlink(d) }
+            }
+            return "\(f.source) (\(reason(f.code)))"
+        }
+    }
+
+    private static func reason(_ code: Int32) -> String {
+        switch code {
+        case ENOSPC, EDQUOT: "Auf dem Ziellaufwerk ist nicht genug Platz."
+        case EACCES, EPERM: "Zugriff verweigert."
+        case EROFS: "Das Ziellaufwerk ist schreibgeschützt."
+        case EFBIG: "Die Datei ist zu groß für das Ziellaufwerk."
+        case ENOTSUP: "Diese Art von Datei lässt sich nicht kopieren."
+        case 0: "Unbekannter Fehler."
+        default: String(cString: strerror(code))
         }
     }
 
@@ -191,7 +345,7 @@ enum FileOps {
         return Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
     }
 
-    private static func askConflict(name: String) -> (Conflict, Bool) {
+    private static func askConflict(_ name: String) -> (Conflict, Bool) {
         let alert = NSAlert()
         alert.messageText = "„\(name)“ ist im Zielordner bereits vorhanden."
         alert.informativeText = "Was möchtest du tun?"
@@ -223,10 +377,8 @@ enum FileOps {
             for url in urls {
                 if progress.isCancelled { break }
                 progress.beginItem(url.lastPathComponent)
-                var result: NSURL?
                 do {
-                    try fm.trashItem(at: url, resultingItemURL: &result)
-                    if let r = result as URL? { moves.append(FileUndo.Move(from: url, to: r)) }
+                    if let r = try moveToTrash(url) { moves.append(FileUndo.Move(from: url, to: r)) }
                 } catch {
                     errors.append("\(url.lastPathComponent): \(error.localizedDescription)")
                 }
@@ -234,7 +386,7 @@ enum FileOps {
             }
             DispatchQueue.main.async {
                 panel.finish()
-                if !errors.isEmpty { showError(errors.joined(separator: "\n"), window: window) }
+                if !errors.isEmpty { showError(summary(errors), window: window) }
                 FileUndo.registerMoves(moves, name: "Löschen")
                 completion()
             }
@@ -269,7 +421,7 @@ enum FileOps {
             }
             DispatchQueue.main.async {
                 panel.finish()
-                if !errors.isEmpty { showError(errors.joined(separator: "\n"), window: window) }
+                if !errors.isEmpty { showError(summary(errors), window: window) }
                 completion()
             }
         }
@@ -333,7 +485,8 @@ enum FileOps {
             showError("Zum Komprimieren müssen alle Elemente im selben Ordner liegen.", window: window)
             return
         }
-        let base = urls.count == 1 ? first.deletingPathExtension().lastPathComponent : "Archiv"
+        let base = urls.count > 1 ? "Archiv"
+            : isPlainFolder(first) ? first.lastPathComponent : first.deletingPathExtension().lastPathComponent
         let zip = availableURL(in: dir, base: base, ext: "zip")
         let args: [String]
         let tool: String
@@ -342,7 +495,8 @@ enum FileOps {
             args = ["-c", "-k", "--sequesterRsrc", "--keepParent", first.path, zip.path]
         } else {
             tool = "/usr/bin/zip"
-            args = ["-r", "-y", "-q", zip.path] + urls.map(\.lastPathComponent)
+            // "./" davor: Sonst gilt eine Datei namens "-m" als Option (und zip löscht die Originale).
+            args = ["-r", "-y", "-q", zip.path] + urls.map { "./" + $0.lastPathComponent }
         }
         runTool(tool, args, cwd: dir, title: "„\(zip.lastPathComponent)“ wird erstellt", output: zip,
                 undoName: "Komprimieren", window: window, completion: completion)
@@ -373,13 +527,19 @@ enum FileOps {
             var message: String?
             do {
                 try process.run()
+                // Fehlerausgabe laufend lesen, sonst bleibt das Programm bei vollem Puffer hängen.
+                var errData = Data()
+                let reader = DispatchGroup()
+                DispatchQueue.global().async(group: reader) {
+                    errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                }
                 while process.isRunning {
                     if progress.isCancelled { process.terminate() }
                     Thread.sleep(forTimeInterval: 0.1)
                 }
+                reader.wait()
                 if process.terminationStatus != 0 && !progress.isCancelled {
-                    let data = errPipe.fileHandleForReading.readDataToEndOfFile()
-                    message = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    message = String(data: errData.prefix(2000), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
                     if message?.isEmpty ?? true { message = "Fehlercode \(process.terminationStatus)" }
                 }
             } catch {
@@ -399,6 +559,10 @@ enum FileOps {
     // MARK: Hilfen
 
     static func showError(_ message: String, window: NSWindow?) {
+        reportError(message)
+    }
+
+    private static func presentError(_ message: String) {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Der Vorgang konnte nicht abgeschlossen werden."

@@ -30,7 +30,7 @@ final class JobProgress: @unchecked Sendable {
 /// Kleines Fortschrittsfenster wie unter Windows ("45 % abgeschlossen", Abbrechen).
 /// Erscheint erst, wenn ein Vorgang länger als ~0,4 s dauert.
 final class ProgressPanel {
-    private let panel: NSPanel
+    let panel: NSPanel
     private let titleLabel = NSTextField(labelWithString: "")
     private let nameLabel = NSTextField(labelWithString: "")
     private let detailLabel = NSTextField(labelWithString: "")
@@ -112,7 +112,7 @@ final class ProgressPanel {
         panel.orderOut(nil)
     }
 
-    @objc private func cancelPressed() {
+    @objc func cancelPressed() {
         progress.cancel()
         detailLabel.stringValue = "Wird abgebrochen …"
     }

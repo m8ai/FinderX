@@ -8,6 +8,11 @@ let package = Package(
         .executableTarget(
             name: "FinderX",
             path: "Sources/FinderX"
-        )
+        ),
+        .testTarget(
+            name: "FinderXTests",
+            dependencies: ["FinderX"],
+            path: "Tests/FinderXTests"
+        ),
     ]
 )

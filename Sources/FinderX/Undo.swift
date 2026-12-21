@@ -26,34 +26,35 @@ enum FileUndo {
         let to: URL
     }
 
-    /// Die Elemente liegen jetzt bei `to`. Rückgängig verschiebt sie nach `from` zurück.
+    /// Die Elemente liegen jetzt bei `to`. Rückgängig verschiebt sie nach `from` zurück,
+    /// in umgekehrter Reihenfolge (erst das neue Element weg, dann das ersetzte zurück).
     static func registerMoves(_ moves: [Move], name: String) {
         guard !moves.isEmpty else { return }
         let um = FileUndoManager.shared
         um.registerUndo(withTarget: target) { _ in
-            let back = perform(moves.map { Move(from: $0.to, to: $0.from) })
+            let back = perform(moves.reversed().map { Move(from: $0.to, to: $0.from) })
             registerMoves(back, name: name) // landet automatisch im Wiederholen-Verlauf
         }
         um.setActionName(name)
     }
 
-    /// Die Elemente wurden neu erzeugt (Kopie, neuer Ordner, ZIP). Rückgängig legt sie in den Papierkorb.
-    static func registerCreated(_ urls: [URL], name: String) {
+    /// Die Elemente wurden neu erzeugt (Kopie, neuer Ordner, ZIP). Rückgängig legt sie in den Papierkorb
+    /// und holt die dabei ersetzten Elemente (`replaced`) zurück.
+    static func registerCreated(_ urls: [URL], replaced: [Move] = [], name: String) {
         guard !urls.isEmpty else { return }
         let um = FileUndoManager.shared
         um.registerUndo(withTarget: target) { _ in
             var moves: [Move] = []
             var errors: [String] = []
             for url in urls {
-                var result: NSURL?
                 do {
-                    try FileManager.default.trashItem(at: url, resultingItemURL: &result)
-                    if let r = result as URL? { moves.append(Move(from: url, to: r)) }
+                    if let r = try FileOps.moveToTrash(url) { moves.append(Move(from: url, to: r)) }
                 } catch {
                     errors.append("\(url.lastPathComponent): \(error.localizedDescription)")
                 }
             }
             if !errors.isEmpty { FileOps.showError(errors.joined(separator: "\n"), window: NSApp.keyWindow) }
+            moves += perform(replaced.map { Move(from: $0.to, to: $0.from) })
             registerMoves(moves, name: name)
         }
         um.setActionName(name)
@@ -66,7 +67,12 @@ enum FileUndo {
         var errors: [String] = []
         for m in moves {
             do {
-                if fm.fileExists(atPath: m.to.path) && m.to.path.lowercased() != m.from.path.lowercased() {
+                // Papierkorb nicht direkt beschreiben, sondern das System das machen lassen.
+                if m.to.pathComponents.contains(where: { $0 == ".Trash" || $0 == ".Trashes" }) {
+                    if let r = try FileOps.moveToTrash(m.from) { done.append(Move(from: m.from, to: r)) }
+                    continue
+                }
+                if FileOps.exists(m.to) && m.to.path.lowercased() != m.from.path.lowercased() {
                     throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteFileExistsError, userInfo: [
                         NSLocalizedDescriptionKey: "Am ursprünglichen Ort gibt es bereits „\(m.to.lastPathComponent)“."])
                 }

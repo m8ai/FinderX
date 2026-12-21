@@ -4,10 +4,13 @@ import AppKit
 /// Die Dateien landen als normale Datei-URLs auf der System-Zwischenablage,
 /// dadurch funktioniert Kopieren/Einfügen auch zwischen FinderX und dem Finder.
 final class FileClipboard {
-    static let shared = FileClipboard()
+    static var shared = FileClipboard() // in Tests durch eine eigene Zwischenablage ersetzt
     static let didChange = Notification.Name("FinderXClipboardDidChange")
 
-    private let pasteboard = NSPasteboard.general
+    private let pasteboard: NSPasteboard
+
+    init(pasteboard: NSPasteboard = .general) { self.pasteboard = pasteboard }
+
     private var cutURLs: Set<URL> = []
     private var cutChangeCount = -1
 

@@ -3,7 +3,10 @@ import AppKit
 /// Hält alle Fenster/Tabs am Leben und erzeugt neue.
 final class WindowManager {
     static let shared = WindowManager()
-    private var controllers: [BrowserWindowController] = []
+    private(set) var controllers: [BrowserWindowController] = []
+    var sessionDirty = false
+    var savePending = false
+    var lastClose = Date.distantPast
 
     var frontController: BrowserWindowController? {
         (NSApp.keyWindow ?? NSApp.mainWindow)?.windowController as? BrowserWindowController
@@ -44,6 +47,7 @@ final class WindowManager {
 
     func remove(_ wc: BrowserWindowController) {
         controllers.removeAll { $0 === wc }
+        sessionDidClose()
     }
 }
 
@@ -56,6 +60,7 @@ private extension NSWindow {
 /// Ein Fenster = ein Tab. macOS fasst die Fenster über `tabbingIdentifier` zu Tabs zusammen.
 final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     let browser: BrowserViewController
+    private(set) var isClosing = false
 
     init(url: URL) {
         browser = BrowserViewController(initialURL: url)
@@ -73,6 +78,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         browser.titleDidChange = { [weak window] title, url in
             window?.title = title
             window?.representedURL = url
+            WindowManager.shared.sessionChanged()
         }
         browser.updateTitle()
     }
@@ -96,6 +102,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        WindowManager.shared.sessionWillClose()
+        isClosing = true
         if let frame = window?.frame { Preferences.lastWindowFrame = frame }
         browser.tearDown()
         // Erst nach dem Schließen freigeben.
@@ -107,7 +115,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         FileUndoManager.shared
     }
 
+    func windowDidBecomeKey(_ notification: Notification) {
+        WindowManager.shared.sessionChanged() // anderer Tab oder anderes Fenster ausgewählt
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        WindowManager.shared.sessionChanged()
+    }
+
     func windowDidResize(_ notification: Notification) {
+        WindowManager.shared.sessionChanged()
         if let frame = window?.frame { Preferences.lastWindowFrame = frame }
     }
 }

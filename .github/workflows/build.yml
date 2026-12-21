@@ -29,6 +29,9 @@ jobs:
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" Resources/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" Resources/Info.plist
 
+      - name: Tests
+        run: swift test --parallel
+
       - name: App und DMG bauen
         run: ./make-dmg.sh
 

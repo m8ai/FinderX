@@ -155,6 +155,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
     func tearDown() {
         watcher.stop()
         watchedURL = nil
+        fileList.cancelFolderSizes()
         searchToken?.cancel()
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
@@ -278,7 +279,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
 
     private func apply(_ url: URL, items: [FileItem], select: [URL]?, keepSelection: Bool) {
         if url != currentURL {
-            FolderSizeCalculator.shared.cancelAll()
+            fileList.cancelFolderSizes()
             searchField.stringValue = ""
             fileList.filter = ""
         }
@@ -361,7 +362,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
             if Preferences.showPreviewPane { previewPane.show(fileList.selectedItems) } else { previewPane.clear() }
         }
         sidebar.reload()
-        if !Preferences.computeFolderSizes { FolderSizeCalculator.shared.cancelAll() }
+        if !Preferences.computeFolderSizes { fileList.cancelFolderSizes() }
         reloadDirectory(keepSelection: true)
     }
 
@@ -463,7 +464,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         isSearching = true
         fileList.filter = ""
         fileList.isSearchResults = true
-        FolderSizeCalculator.shared.cancelAll()
+        fileList.cancelFolderSizes()
         fileList.setItems([])
         addressBar.setSearchTitle("Suchergebnisse für „\(query)“ in \(Format.displayName(currentURL))")
         statusBar.setActivity("Suche …")
@@ -572,7 +573,8 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         let move = clip.isCut
         FileOps.transfer(sources, into: target, move: move, window: view.window,
                          completion: { [weak self] done in
-                             if move { clip.finishCut() }
+                             // Nur leeren, wenn inzwischen nichts anderes kopiert wurde.
+                             if move, clip.isCut { clip.finishCut() }
                              guard let self else { return }
                              if target.pathKey == self.currentURL.pathKey { self.reloadDirectory(select: done) }
                              else { self.reloadDirectory(keepSelection: true) }

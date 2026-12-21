@@ -22,13 +22,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = MainMenu.build()
         NSWindow.allowsAutomaticWindowTabbing = true
         didLaunch = true
-        if pendingOpenURLs.isEmpty {
-            WindowManager.shared.newWindow(url: nil)
-        } else {
+        // Letzte Sitzung wiederherstellen; übergebene Ordner kommen als weitere Tabs dazu.
+        let restored = WindowManager.shared.restoreSession()
+        if !pendingOpenURLs.isEmpty {
             openURLs(pendingOpenURLs)
             pendingOpenURLs = []
+        } else if !restored {
+            WindowManager.shared.newWindow(url: nil)
         }
         NSApp.activate()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        WindowManager.shared.saveSession()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

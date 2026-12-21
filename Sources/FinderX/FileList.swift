@@ -176,7 +176,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         applyFilterAndSort(keepSelection: true)
     }
 
-    private func applyFilterAndSort(keepSelection: Bool) {
+    private func applyFilterAndSort(keepSelection: Bool, onlyIfChanged: Bool = false) {
         let previous = keepSelection ? Set(selectedURLs) : []
         var list = allItems
         if !filter.isEmpty {
@@ -197,6 +197,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             if result == .orderedSame { return a.displayName.localizedStandardCompare(b.displayName) == .orderedAscending }
             return asc ? result == .orderedAscending : result == .orderedDescending
         }
+        if onlyIfChanged, list.elementsEqual(items, by: ===) { return }
         items = list
         rowIndex = Dictionary(uniqueKeysWithValues: list.enumerated().map { (ObjectIdentifier($0.element), $0.offset) })
         reloadActiveView()
@@ -214,12 +215,33 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         table.sortDescriptors = [NSSortDescriptor(key: key.rawValue, ascending: ascending)]
     }
 
+    private var resortPending = false
+
+    /// Nachträglich berechnete Ordnergrößen einsortieren: gebündelt, damit die Liste nicht bei jeder
+    /// einzelnen Größe springt, und nicht mitten im Umbenennen oder Ziehen.
+    private func scheduleResort() {
+        guard !resortPending else { return }
+        resortPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self else { return }
+            self.resortPending = false
+            guard self.sortKey == .size else { return }
+            if self.isRenaming || NSEvent.pressedMouseButtons != 0 { self.scheduleResort(); return }
+            self.applyFilterAndSort(keepSelection: true, onlyIfChanged: true)
+        }
+    }
+
+    func cancelFolderSizes() {
+        FolderSizeCalculator.shared.cancel(owner: self)
+    }
+
     private func startFolderSizes() {
         guard Preferences.computeFolderSizes, !isSearchResults else { return }
         for item in allItems where item.isDirectory && item.folderSize == nil {
-            FolderSizeCalculator.shared.calculate(item.url) { [weak self, weak item] size in
+            FolderSizeCalculator.shared.calculate(item.url, owner: self) { [weak self, weak item] size in
                 guard let self, let item else { return }
                 item.folderSize = size
+                if self.sortKey == .size { self.scheduleResort() }
                 // Zelle direkt aktualisieren statt die Zeile neu zu laden (würde ein laufendes Umbenennen abbrechen).
                 if let row = self.rowIndex[ObjectIdentifier(item)], row < self.items.count, self.items[row] === item {
                     if self.mode == .details {

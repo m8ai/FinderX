@@ -23,7 +23,7 @@ final class FileItem {
     /// Ordner, in den man hineinnavigieren kann (Pakete wie .app zählen als Datei).
     var isFolder: Bool { isDirectory && !isPackage }
 
-    var sizeForSorting: Int64 { isFolder ? (folderSize ?? -1) : (fileSize ?? 0) }
+    var sizeForSorting: Int64 { isDirectory ? (folderSize ?? -1) : (fileSize ?? 0) }
 
     static let resourceKeys: [URLResourceKey] = [
         .isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .isHiddenKey,

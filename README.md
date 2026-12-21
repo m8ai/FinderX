@@ -27,11 +27,25 @@ Voraussetzung: macOS 14 oder neuer.
 
 Benötigt die Xcode Command Line Tools (Swift 5.10 oder neuer).
 
-GitHub Actions baut bei jedem Push die App und stellt die DMG als Artefakt bereit.
+Damit macOS nach einem Neubau nicht erneut nach Ordnerzugriff fragt, einmalig ein lokales Zertifikat anlegen
+(`build.sh` benutzt es dann automatisch):
+
+```bash
+./make-signing-identity.sh
+```
+
+Tests (Kopieren, Verschieben, Löschen, Rückgängig, ZIP, Sortierung, Sitzung) laufen in einem Wegwerf-Ordner
+und brauchen ein installiertes Xcode:
+
+```bash
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test --scratch-path .build/tests --parallel
+```
+
+GitHub Actions führt bei jedem Push die Tests aus, baut die App und stellt die DMG als Artefakt bereit.
 Ein neues Release mit DMG entsteht automatisch durch einen Versions-Tag:
 
 ```bash
-git tag v0.2 && git push origin v0.2
+git tag v0.4 && git push origin v0.4
 ```
 
 Das App-Icon wird von `Resources/make-icon.swift` gezeichnet. Nach Änderungen neu erzeugen:
@@ -49,6 +63,7 @@ swift Resources/make-icon.swift Resources && iconutil -c icns Resources/AppIcon.
 - **Rückgängig/Wiederholen** (Strg+Z / Strg+Y bzw. ⌘Z / ⇧⌘Z) für Umbenennen, Verschieben, Kopieren, Löschen, Neu, ZIP.
 - **ZIP:** Komprimieren und „Alle extrahieren“ im Kontextmenü.
 - **Laufwerke** im Navigationsbereich mit freiem Speicher und Auswerfen-Knopf.
+- **Sitzung:** Fenster, Tabs und Ordner sind nach einem Neustart wieder da.
 - Ordner werden im Hintergrund geladen, Löschen läuft im Hintergrund: Die Oberfläche friert nicht ein.
 
 ## Tastenkürzel (Windows-Logik)
@@ -83,6 +98,6 @@ Auf MacBook-Tastaturen brauchen F-Tasten ggf. die fn-Taste.
 
 ## Hinweise
 
-- Die App ist nur ad-hoc signiert. Nach jedem Neubau kann macOS erneut nach Zugriff auf Schreibtisch, Dokumente usw. fragen.
-  Dauerhaft hilft „Festplattenvollzugriff“ unter Systemeinstellungen › Datenschutz & Sicherheit.
+- Die DMG aus den Releases ist nur ad-hoc signiert. Nach jedem Update kann macOS erneut nach Zugriff auf Schreibtisch,
+  Dokumente usw. fragen. Bei selbst gebauten Versionen verhindert das `make-signing-identity.sh`.
 - Schreibtisch, Papierkorb und manche Systemdialoge bleiben beim Finder.

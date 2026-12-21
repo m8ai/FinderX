@@ -56,6 +56,11 @@ enum Preferences {
         set { defaults.set(newValue.map(NSStringFromRect), forKey: "lastWindowFrame") }
     }
 
+    static var session: Session? {
+        get { defaults.data(forKey: "session").flatMap { try? JSONDecoder().decode(Session.self, from: $0) } }
+        set { defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: "session") }
+    }
+
     private static func notify() {
         NotificationCenter.default.post(name: didChange, object: nil)
     }
