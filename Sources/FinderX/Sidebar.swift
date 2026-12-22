@@ -41,6 +41,16 @@ final class SidebarNode {
 
     func invalidate() { loadedChildren = nil }
 
+    /// Vergleichspfad. URLs selbst taugen nicht dafür: Sie unterscheiden sich schon durch einen Schrägstrich am Ende.
+    lazy var path: String? = url.map(Self.path)
+    static func path(_ url: URL) -> String { url.standardizedFileURL.path }
+
+    /// Liegt der Pfad in diesem Ordner (oder ist er es selbst)?
+    func contains(_ target: String) -> Bool {
+        guard let path else { return false }
+        return target == path || target.hasPrefix(path == "/" ? "/" : path + "/")
+    }
+
     static func subfolders(of url: URL) -> [URL] {
         let keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey]
         let urls = (try? FileManager.default.contentsOfDirectory(
@@ -151,7 +161,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
                 SidebarNode(url: home.appendingPathComponent("Movies"), title: "Filme", expandable: false),
                 SidebarNode(url: URL(fileURLWithPath: "/Applications"), title: "Programme", expandable: false),
             ].filter { FileManager.default.fileExists(atPath: $0.url!.path) }
-            nodes += Preferences.pinnedFolders.map { SidebarNode(url: $0, expandable: false, pinned: true) }
+            nodes += Preferences.pinnedFolders.map { SidebarNode(url: $0, expandable: true, pinned: true) }
             nodes.append(SidebarNode(url: Trash.home, title: "Papierkorb", expandable: false))
             return nodes
         }
@@ -173,59 +183,86 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
 
     /// Baum neu laden (z. B. nach Umschalten der ausgeblendeten Elemente), aufgeklappte Ordner bleiben offen.
     func reload() {
-        let expanded = expandedURLs()
+        let rows = (0..<outline.numberOfRows).compactMap { outline.item(atRow: $0) as? SidebarNode }
+        let expanded = rows.filter { !$0.isHeader && outline.isItemExpanded($0) }.map(place)
+        let selected = selectedNode.map(place)
+        let inPinned = isInPinned(selectedNode)
         buildRoots()
-        for url in expanded.sorted(by: { $0.path.count < $1.path.count }) {
-            if let node = findLoadedNode(url) { outline.expandItem(node) }
-        }
-        if let current = browser?.currentURL { reveal(current) }
+        for p in expanded { if let node = node(at: p) { outline.expandItem(node) } }
+        if let selected, let node = node(at: selected) { select(node) }
+        if let current = browser?.currentURL { reveal(current, preferPinned: inPinned) }
     }
 
-    private func expandedURLs() -> [URL] {
-        (0..<outline.numberOfRows).compactMap { row in
-            guard let node = outline.item(atRow: row) as? SidebarNode, !node.isHeader,
-                  outline.isItemExpanded(node) else { return nil }
-            return node.url
-        }
+    private var selectedNode: SidebarNode? {
+        outline.selectedRow >= 0 ? outline.item(atRow: outline.selectedRow) as? SidebarNode : nil
     }
 
-    private func findLoadedNode(_ url: URL) -> SidebarNode? {
-        for row in 0..<outline.numberOfRows {
-            if let node = outline.item(atRow: row) as? SidebarNode, node.url?.standardizedFileURL == url.standardizedFileURL {
-                return node
-            }
+    /// Stelle eines Knotens: Bereich und Pfade bis zu ihm. Derselbe Ordner kann im Schnellzugriff und im Baum stehen.
+    private func place(_ node: SidebarNode) -> [String] {
+        var result: [String] = [], n: SidebarNode? = node
+        while let x = n {
+            result.insert(x.path ?? x.title, at: 0)
+            n = outline.parent(forItem: x) as? SidebarNode
         }
-        return nil
+        return result
     }
 
-    /// Markiert den aktuellen Ordner im Baum und klappt den Pfad dorthin auf (wie im Explorer).
-    func reveal(_ url: URL) {
-        let target = url.standardizedFileURL
+    private func node(at place: [String]) -> SidebarNode? {
+        var level = roots, found: SidebarNode?
+        for (i, step) in place.enumerated() {
+            guard let n = level.first(where: { ($0.path ?? $0.title) == step }) else { return nil }
+            found = n
+            if i < place.count - 1 { level = n.children }
+        }
+        return found
+    }
+
+    private func isInPinned(_ node: SidebarNode?) -> Bool {
+        var n = node
+        while let x = n {
+            if x.isPinned { return true }
+            n = outline.parent(forItem: x) as? SidebarNode
+        }
+        return false
+    }
+
+    /// Markiert den aktuellen Ordner und klappt den Pfad dorthin auf (wie im Explorer).
+    /// `preferPinned`: unter einem angehefteten Ordner bleiben, auch wenn der Baum das Ziel ebenfalls zeigen kann.
+    func reveal(_ url: URL, preferPinned: Bool = false) {
+        let target = SidebarNode.path(url)
+        let current = selectedNode
         suppressNavigation = true
         defer { suppressNavigation = false }
 
-        // 1. Genauer Treffer im Schnellzugriff
-        if let quick = roots.first, let hit = quick.children.first(where: { $0.url?.standardizedFileURL == target }) {
-            select(hit); return
-        }
-        // 2. Im Baum unter "Dieser Mac" den längsten passenden Wurzelpfad suchen und aufklappen
-        guard let mac = roots.last else { return }
-        let candidates = mac.children.filter { node in
-            guard let p = node.url?.standardizedFileURL.path else { return false }
-            return target.path == p || target.path.hasPrefix(p == "/" ? "/" : p + "/")
-        }
-        guard var node = candidates.max(by: { ($0.url?.path.count ?? 0) < ($1.url?.path.count ?? 0) }) else {
-            outline.deselectAll(nil); return
-        }
-        while node.url?.standardizedFileURL != target {
-            outline.expandItem(node)
-            guard let next = node.children.first(where: { child in
-                guard let p = child.url?.standardizedFileURL.path else { return false }
-                return target.path == p || target.path.hasPrefix(p + "/")
-            }) else { break }
+        // 1. Schon markiert, z. B. gerade angeklickt: nicht an eine andere Stelle springen
+        if let current, current.path == target { select(current); return }
+        // 2. Genauer Treffer im Schnellzugriff
+        let quick = roots.first?.children ?? []
+        if let hit = quick.first(where: { $0.path == target }) { select(hit); return }
+        // 3. Unter einem angehefteten Ordner, wenn man von dort kommt oder der Baum nicht bis zum Ziel reicht.
+        //    OneDrive und andere Cloud-Ordner liegen im ausgeblendeten Ordner "Library", den der Baum nicht zeigt.
+        let pinned = chain(to: target, from: quick.filter(\.isPinned))
+        if !pinned.isEmpty, preferPinned || isInPinned(current) { show(pinned); return }
+        // 4. Im Baum unter "Dieser Mac"
+        let tree = chain(to: target, from: roots.last?.children ?? [])
+        show(tree.last?.path != target && !pinned.isEmpty ? pinned : tree)
+    }
+
+    /// Knoten vom passendsten Startordner so weit Richtung Ziel, wie der Baum reicht.
+    private func chain(to target: String, from starts: [SidebarNode]) -> [SidebarNode] {
+        guard var node = starts.filter({ $0.contains(target) }).max(by: { $0.path!.count < $1.path!.count }) else { return [] }
+        var result = [node]
+        while node.path != target, let next = node.children.first(where: { $0.contains(target) }) {
+            result.append(next)
             node = next
         }
-        select(node)
+        return result
+    }
+
+    private func show(_ chain: [SidebarNode]) {
+        guard let last = chain.last else { outline.deselectAll(nil); return }
+        chain.dropLast().forEach { outline.expandItem($0) }
+        select(last)
     }
 
     private func select(_ node: SidebarNode) {
