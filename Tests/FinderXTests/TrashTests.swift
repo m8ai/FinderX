@@ -200,23 +200,29 @@ final class TrashTests: XCTestCase {
 
     /// Baut eine .DS_Store mit einem Verzweigungs- und zwei Blattblöcken.
     private func makeStore(_ records: [(file: String, kind: String, text: String)]) -> Data {
-        func u32(_ n: Int) -> [UInt8] { [24, 16, 8, 0].map { UInt8(n >> $0 & 0xff) } }
-        func str(_ s: String) -> [UInt8] { u32(s.utf16.count) + s.utf16.flatMap { [UInt8($0 >> 8), UInt8($0 & 0xff)] } }
-        func rec(_ r: (file: String, kind: String, text: String)) -> [UInt8] { str(r.file) + Array(r.kind.utf8) + Array("ustr".utf8) + str(r.text) }
-        let noise = str("a") + Array("Iloc".utf8) + Array("blob".utf8) + u32(3) + [1, 2, 3]
-            + str("a") + Array("vSrn".utf8) + Array("long".utf8) + u32(1) + str("a") + Array("dscl".utf8) + Array("bool".utf8) + [1]
+        // Mit festen Typen statt langer "+"-Ketten: Daran scheitert der Compiler auf GitHub.
+        func join(_ parts: [UInt8]...) -> [UInt8] { Array(parts.joined()) }
+        func ascii(_ s: String) -> [UInt8] { Array(s.utf8) }
+        func u32(_ n: Int) -> [UInt8] { withUnsafeBytes(of: UInt32(n).bigEndian) { Array($0) } }
+        func str(_ s: String) -> [UInt8] { join(u32(s.utf16.count), Array(s.data(using: .utf16BigEndian)!)) }
+        func rec(_ r: (file: String, kind: String, text: String)) -> [UInt8] { join(str(r.file), ascii(r.kind), ascii("ustr"), str(r.text)) }
+        func recs(_ r: ArraySlice<(file: String, kind: String, text: String)>) -> [UInt8] { r.flatMap { rec($0) } }
+        let noise = join(str("a"), ascii("Iloc"), ascii("blob"), u32(3), [1, 2, 3],
+                         str("a"), ascii("vSrn"), ascii("long"), u32(1),
+                         str("a"), ascii("dscl"), ascii("bool"), [1])
         let half = records.count / 2
-        let left = u32(0) + u32(half + 3) + noise + records[..<half].flatMap(rec)
-        let right = u32(0) + u32(records.count - half - 1) + records[(half + 1)...].flatMap(rec)
-        let branch = u32(4) + u32(1) + u32(3) + rec(records[half]) // rechts Block 4, links Block 3
+        let left = join(u32(0), u32(half + 3), noise, recs(records[..<half]))
+        let right = join(u32(0), u32(records.count - half - 1), recs(records[(half + 1)...]))
+        let branch = join(u32(4), u32(1), u32(3), rec(records[half])) // rechts Block 4, links Block 3
         var bytes = [UInt8](repeating: 0, count: 4 + 0x4000)
         func put(_ b: [UInt8], _ at: Int) { bytes.replaceSubrange(at + 4..<at + 4 + b.count, with: b) }
-        bytes.replaceSubrange(0..<20, with: u32(1) + Array("Bud1".utf8) + u32(0x2000) + u32(0x800) + u32(0x2000))
+        bytes.replaceSubrange(0..<20, with: join(u32(1), ascii("Bud1"), u32(0x2000), u32(0x800), u32(0x2000)))
         put(u32(2), 0x20)                                                                        // Block 1: Wurzel ist Block 2
         put(branch, 0x400); put(left, 0x800); put(right, 0x1000)
-        let addresses = [0x2000 | 11, 0x20 | 5, 0x400 | 10, 0x800 | 11, 0x1000 | 11]
-        let table = addresses.flatMap(u32) + [UInt8](repeating: 0, count: (256 - addresses.count) * 4)
-        put(u32(addresses.count) + u32(0) + table + u32(1) + [4] + Array("DSDB".utf8) + u32(1), 0x2000)
+        let addresses: [Int] = [0x2000 | 11, 0x20 | 5, 0x400 | 10, 0x800 | 11, 0x1000 | 11]
+        let empty = [UInt8](repeating: 0, count: (256 - addresses.count) * 4)
+        let table = join(addresses.flatMap { u32($0) }, empty)
+        put(join(u32(addresses.count), u32(0), table, u32(1), [4], ascii("DSDB"), u32(1)), 0x2000)
         return Data(bytes)
     }
 
@@ -240,7 +246,8 @@ final class TrashTests: XCTestCase {
         XCTAssertNil(DSStore(Data()))
         for n in stride(from: 0, to: good.count, by: 97) { _ = DSStore(good.prefix(n)) }
         var random = SystemRandomNumberGenerator()
-        let used = [0..<40, 0x404..<0x480, 0x804..<0x900, 0x1004..<0x1080, 0x2004..<0x2030, 0x2400..<0x2420].flatMap { Array($0) }
+        let ranges: [Range<Int>] = [0..<40, 0x404..<0x480, 0x804..<0x900, 0x1004..<0x1080, 0x2004..<0x2030, 0x2400..<0x2420]
+        let used: [Int] = ranges.flatMap { Array($0) }
         for _ in 0..<3000 {
             var d = good
             for _ in 0..<Int.random(in: 1...6, using: &random) { d[used.randomElement()!] = .random(in: 0...255, using: &random) }
