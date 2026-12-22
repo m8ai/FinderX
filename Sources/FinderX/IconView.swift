@@ -285,7 +285,7 @@ final class FileRowItem: NSCollectionViewItem {
 /// Sammlungsansicht mit denselben Tasten wie die Detailansicht.
 final class FileCollectionView: NSCollectionView {
     weak var controller: FileListController?
-    private(set) var clickedIndex = -1
+    private(set) var clickedIndex: Int?
     private var typeBuffer = ""
     private var lastTyped = Date.distantPast
     private var zoomAccumulator: CGFloat = 0
@@ -318,8 +318,8 @@ final class FileCollectionView: NSCollectionView {
 
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        if event.clickCount == 2, let ip = indexPathForItem(at: p) {
-            controller?.setSelection([ip.item], scroll: false)
+        if event.clickCount == 2, let index = index(at: p) {
+            controller?.setSelection([index], scroll: false)
             controller?.browser?.openSelection(nil)
             return
         }
@@ -328,20 +328,23 @@ final class FileCollectionView: NSCollectionView {
 
     override func otherMouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        if event.buttonNumber == 2, let ip = indexPathForItem(at: p), let item = controller?.items[ip.item], item.isFolder {
+        if event.buttonNumber == 2, let index = index(at: p), let item = controller?.items[index], item.isFolder {
             controller?.browser?.openTab(item.url, inBackground: true)
         } else {
             super.otherMouseDown(with: event)
         }
     }
 
+    private func index(at point: NSPoint) -> Int? {
+        indexPathForItem(at: point).flatMap { controller?.index(of: $0) }
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
         let p = convert(event.locationInWindow, from: nil)
-        if let ip = indexPathForItem(at: p) {
-            clickedIndex = ip.item
-            if !selectionIndexPaths.contains(ip) { controller?.setSelection([ip.item], scroll: false) }
+        clickedIndex = index(at: p)
+        if let clickedIndex {
+            if controller?.selectedIndexes.contains(clickedIndex) == false { controller?.setSelection([clickedIndex], scroll: false) }
         } else {
-            clickedIndex = -1
             controller?.setSelection([], scroll: false)
         }
         return super.menu(for: event)
@@ -383,6 +386,7 @@ enum FileKeys {
             case "a": list.selectAllItems(); return true
             case "n" where shift: browser.newFolder(nil); return true
             case "n": WindowManager.shared.newWindow(url: browser.currentURL); return true
+            case "t" where shift: WindowManager.shared.reopenClosedTab(nil); return true
             case "t": browser.openTab(browser.currentURL, inBackground: false); return true
             case "w": list.view.window?.performClose(nil); return true
             case "l": browser.focusAddressBar(nil); return true

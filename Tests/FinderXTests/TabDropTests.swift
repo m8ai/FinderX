@@ -102,4 +102,51 @@ final class TabDropTests: XCTestCase {
         XCTAssertTrue(window.tabGroup?.selectedWindow === tabs[1].window)
         XCTAssertNil(tabs[1].window?.tab.attributedTitle)
     }
+
+    private func order() -> [String] {
+        (tabs[0].window?.tabbedWindows ?? []).compactMap { ($0.windowController as? BrowserWindowController)?.browser.currentURL.lastPathComponent }
+    }
+
+    func testClosedTabReturnsToItsPlaceWithHistory() throws {
+        let wm = WindowManager.shared
+        XCTAssertEqual(order(), ["a", "b", "c"])
+        tabs[1].browser.navigate(to: root)
+        waitFor { self.tabs[1].browser.currentURL.path == self.root.path }
+        let closed = tabs.remove(at: 1)
+        closed.close()
+        waitFor { wm.controllers.count == 2 }
+        XCTAssertEqual(order(), ["a", "c"])
+        XCTAssertTrue(wm.canReopenTab)
+        wm.reopenClosedTab(nil)
+        let reopened = try XCTUnwrap(wm.controllers.last)
+        tabs.append(reopened)
+        XCTAssertEqual(order(), ["a", root.lastPathComponent, "c"])
+        waitFor { !reopened.browser.fileList.items.isEmpty }
+        reopened.browser.goBack(nil)
+        waitFor { reopened.browser.currentURL.lastPathComponent == "b" }
+        XCTAssertEqual(reopened.browser.currentURL.lastPathComponent, "b")
+    }
+
+    func testDeletedFolderIsSkippedWhenReopening() throws {
+        let wm = WindowManager.shared
+        let (b, c) = (tabs[1], tabs[2])
+        tabs.removeLast(2)
+        b.close()
+        waitFor { wm.controllers.count == 2 }
+        c.close() // zuletzt geschlossen, aber sein Ordner verschwindet
+        waitFor { wm.controllers.count == 1 }
+        try fm.removeItem(at: root.appendingPathComponent("c"))
+        wm.reopenClosedTab(nil)
+        tabs.append(try XCTUnwrap(wm.controllers.last))
+        XCTAssertEqual(order(), ["a", "b"])
+    }
+
+    /// Umsortierte Tabs bleiben auch in der gespeicherten Sitzung in dieser Reihenfolge.
+    func testSessionFollowsTabOrder() {
+        let window = tabs[0].window!, moved = tabs[2].window!
+        window.tabGroup?.removeWindow(moved)
+        window.addTabbedWindow(moved, ordered: .below)
+        XCTAssertEqual(order(), ["c", "a", "b"])
+        XCTAssertEqual(WindowManager.shared.currentSession()?.windows.last?.tabs.map { ($0 as NSString).lastPathComponent }, ["c", "a", "b"])
+    }
 }

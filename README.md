@@ -34,7 +34,8 @@ Damit macOS nach einem Neubau nicht erneut nach Ordnerzugriff fragt, einmalig ei
 ./make-signing-identity.sh
 ```
 
-Tests (Dateifunktionen, Rückgängig, ZIP, Aktualisierung, Suche, Tabs, Spalten, Sitzung) laufen in einem Wegwerf-Ordner
+Tests (Dateifunktionen, Rückgängig, ZIP, Aktualisierung, Suche, Tabs, Spalten, Sitzung,
+Papierkorb, Gruppieren) laufen in einem Wegwerf-Ordner
 und brauchen ein installiertes Xcode:
 
 ```bash
@@ -64,6 +65,12 @@ swift Resources/make-icon.swift Resources && iconutil -c icns Resources/AppIcon.
 - **Kopieren/Verschieben** mit Fortschrittsfenster (Prozent, Restzeit, Abbrechen), auch „Kopieren nach …“ / „Verschieben nach …“.
 - **Rückgängig/Wiederholen** (Strg+Z / Strg+Y bzw. ⌘Z / ⇧⌘Z) für Umbenennen, Verschieben, Kopieren, Löschen, Neu, ZIP.
 - **ZIP:** Komprimieren und „Alle extrahieren“ im Kontextmenü.
+- **Papierkorb** im Navigationsbereich: Inhalt mit ursprünglichem Ort ansehen, Dateien zurücklegen, einzeln endgültig
+  löschen oder alles leeren. macOS verlangt dafür „Festplattenvollzugriff“ (Einstellungen, ⌘,).
+- **Gruppieren** nach Typ, Änderungsdatum oder Größe (Sortieren › Gruppieren nach), pro Ordner gespeichert.
+  Ein Klick auf die Überschrift markiert die Gruppe.
+- **Namenskonflikte:** Der Dialog zeigt beide Dateien mit Vorschau, Datum und Größe und sagt, welche neuer ist.
+- **Tabs** durch Ziehen umsortieren, geschlossene Tabs samt Verlauf wieder öffnen.
 - **Laufwerke** im Navigationsbereich mit freiem Speicher und Auswerfen-Knopf.
 - **Sitzung:** Fenster, Tabs und Ordner sind nach einem Neustart wieder da.
 - **Suche:** Tippen filtert den Ordner. Enter durchsucht alle Unterordner nach Namen und, über Spotlight, nach Dateiinhalten.
@@ -94,6 +101,8 @@ swift Resources/make-icon.swift Resources && iconutil -c icns Resources/AppIcon.
 | F5 / Strg+R | Aktualisieren |
 | Alt+Enter / ⌘I | Eigenschaften |
 | Strg+T / ⌘T | Neuer Tab · Strg+W schließt · Strg+Tab wechselt |
+| Strg+Umschalt+T / ⇧⌘T | Geschlossenen Tab wieder öffnen |
+| ⇧⌘⌫ | Papierkorb leeren (mit Rückfrage) |
 | Mittelklick / ⌘-Klick auf Ordner | In neuem Tab öffnen |
 | Leertaste | Quick-Look-Vorschau |
 | ⌘⇧. | Ausgeblendete Dateien ein/aus |
@@ -110,4 +119,4 @@ Auf MacBook-Tastaturen brauchen F-Tasten ggf. die fn-Taste.
 
 - Releases ab 0.5.1 sind mit einem gleichbleibenden, selbst erstellten Zertifikat signiert, damit macOS erteilte Ordnerzugriffe
   auch nach einem Update behält. Bis 0.5 waren sie ad-hoc signiert: Beim Umstieg fragt macOS noch einmal.
-- Schreibtisch, Papierkorb und manche Systemdialoge bleiben beim Finder.
+- Schreibtisch und manche Systemdialoge bleiben beim Finder.

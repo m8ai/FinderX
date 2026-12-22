@@ -105,6 +105,19 @@ enum Preferences {
         defaults.set(mode.rawValue, forKey: "defaultViewMode")
     }
 
+    /// Gruppierung pro Ordner; ohne eigene Wahl gibt es keine Gruppen.
+    static func grouping(for url: URL) -> Grouping {
+        let dict = defaults.dictionary(forKey: "groupings") as? [String: String] ?? [:]
+        return dict[url.path].flatMap(Grouping.init) ?? .none
+    }
+
+    static func setGrouping(_ grouping: Grouping, for url: URL) {
+        var dict = defaults.dictionary(forKey: "groupings") as? [String: String] ?? [:]
+        dict[url.path] = grouping == .none ? nil : grouping.rawValue
+        if dict.count > 1000 { dict.removeValue(forKey: dict.keys.first!) }
+        defaults.set(dict, forKey: "groupings")
+    }
+
     static var lastWindowFrame: NSRect? {
         get { defaults.string(forKey: "lastWindowFrame").map(NSRectFromString) }
         set { defaults.set(newValue.map(NSStringFromRect), forKey: "lastWindowFrame") }

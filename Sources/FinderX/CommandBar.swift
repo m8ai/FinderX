@@ -108,6 +108,10 @@ final class CommandBar: NSView {
     private var selectionButtons: [NSButton] = []
     private var singleSelectionButtons: [NSButton] = []
     private var pasteButton: NSButton!
+    private var restoreButton: NSButton!
+    /// Nur im Papierkorb bzw. nur außerhalb sichtbar.
+    private var trashViews: [NSView] = []
+    private var normalViews: [NSView] = []
 
     init(browser: BrowserViewController) {
         self.browser = browser
@@ -127,8 +131,11 @@ final class CommandBar: NSView {
             stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
         ])
 
-        stack.addArrangedSubview(menuButton("Neu", "plus.circle", #selector(showNewMenu(_:))))
-        stack.addArrangedSubview(separator())
+        let new = menuButton("Neu", "plus.circle", #selector(showNewMenu(_:)))
+        restoreButton = button("Zurücklegen", "arrow.uturn.backward", #selector(BrowserViewController.restoreFromTrash(_:)))
+        let empty = button("Papierkorb leeren", "trash.slash", #selector(BrowserViewController.emptyTrash(_:)))
+        trashViews = [restoreButton, empty]
+        ([new] + trashViews + [separator()]).forEach(stack.addArrangedSubview)
 
         let cut = button("Ausschneiden", "scissors", #selector(BrowserViewController.cut(_:)))
         let copy = button("Kopieren", "doc.on.doc", #selector(BrowserViewController.copy(_:)))
@@ -144,15 +151,21 @@ final class CommandBar: NSView {
         stack.addArrangedSubview(menuButton("Sortieren", "arrow.up.arrow.down", #selector(showSortMenu(_:))))
         stack.addArrangedSubview(menuButton("Anzeigen", "eye", #selector(showViewMenu(_:))))
         stack.addArrangedSubview(separator())
-        stack.addArrangedSubview(button("Terminal", "terminal", #selector(BrowserViewController.openInTerminal(_:))))
+        let terminal = button("Terminal", "terminal", #selector(BrowserViewController.openInTerminal(_:)))
+        stack.addArrangedSubview(terminal)
         stack.addArrangedSubview(button("Eigenschaften", "info.circle", #selector(BrowserViewController.showProperties(_:))))
         stack.addArrangedSubview(menuButton("Mehr", "ellipsis", #selector(showMoreMenu(_:)), chevron: false))
+        normalViews = [new, pasteButton, rename, share, terminal]
+        trashViews.forEach { $0.isHidden = true }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func update(selectionCount: Int, canPaste: Bool) {
+    func update(selectionCount: Int, canPaste: Bool, inTrash: Bool, canRestore: Bool) {
+        for v in trashViews where v.isHidden == inTrash { v.isHidden = !inTrash }
+        for v in normalViews where v.isHidden != inTrash { v.isHidden = inTrash }
+        restoreButton.isEnabled = canRestore
         selectionButtons.forEach { $0.isEnabled = selectionCount > 0 }
         singleSelectionButtons.forEach { $0.isEnabled = selectionCount == 1 }
         pasteButton.isEnabled = canPaste
@@ -218,6 +231,10 @@ final class CommandBar: NSView {
         m.addItem(.separator())
         m.addItem(item("Aufsteigend", nil, #selector(BrowserViewController.sortAscending(_:)), state: ascending))
         m.addItem(item("Absteigend", nil, #selector(BrowserViewController.sortDescending(_:)), state: !ascending))
+        m.addItem(.separator())
+        let group = NSMenuItem(title: "Gruppieren nach", action: nil, keyEquivalent: "")
+        group.submenu = browser.fileList.groupMenu()
+        m.addItem(group)
         pop(m, under: sender)
     }
 

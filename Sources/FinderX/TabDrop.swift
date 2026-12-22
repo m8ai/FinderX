@@ -8,6 +8,12 @@ final class BrowserWindow: NSWindow, NSDraggingDestination {
     private weak var hovered: BrowserWindowController?
     private var springTimer: Timer?
 
+    /// Vor dem Schließen merken: Danach gehört das Fenster nicht mehr zur Tab-Leiste und seine Stelle ist unbekannt.
+    override func close() {
+        if let wc = windowController as? BrowserWindowController, !wc.isClosing { WindowManager.shared.rememberClosed(wc) }
+        super.close()
+    }
+
     func acceptFileDrops() { registerForDraggedTypes([.fileURL]) }
 
     /// Die Tabs dieses Fensters mit ihrer Lage in Fensterkoordinaten, von links nach rechts.

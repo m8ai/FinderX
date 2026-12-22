@@ -60,7 +60,10 @@ enum FileOps {
     enum Conflict { case replace, skip, keepBoth }
 
     // Austauschbar, damit die Tests ohne Dialoge und ohne den echten Papierkorb laufen.
-    static var resolveConflict: (String) -> (Conflict, Bool) = askConflict
+    /// Fragt, was mit dem neuen Element (1.) geschehen soll, wenn es am Ziel schon eines (2.) gibt.
+    static var resolveConflict: (URL, URL) -> (Conflict, Bool) = { ConflictView.ask(new: $0, existing: $1) }
+    /// Rückfrage vor endgültigem Löschen: Titel, Erklärung, Beschriftung des Knopfs.
+    static var confirmDeletion: (String, String, String) -> Bool = askDeletion
     static var reportError: (String) -> Void = presentError
     /// Legt ein Element in den Papierkorb und liefert seinen neuen Ort.
     static var moveToTrash: (URL) throws -> URL? = { url in
@@ -162,6 +165,7 @@ enum FileOps {
     static func transfer(_ sources: [URL], into dir: URL, move: Bool, window: NSWindow?,
                          completion: @escaping ([URL]) -> Void) {
         let target = dir.standardizedFileURL
+        guard !Trash.isRoot(target), !Trash.contains(target) else { completion([]); return } // dafür gibt es `trash`
         let targetPath = realPath(ofFolder: target)
         var steps: [Step] = []
         var applyToAll: Conflict?
@@ -188,7 +192,7 @@ enum FileOps {
                 if let all = applyToAll {
                     choice = all
                 } else {
-                    let (c, forAll) = resolveConflict(src.lastPathComponent)
+                    let (c, forAll) = resolveConflict(src, dst)
                     choice = c
                     if forAll { applyToAll = c }
                 }
@@ -345,24 +349,6 @@ enum FileOps {
         return Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
     }
 
-    private static func askConflict(_ name: String) -> (Conflict, Bool) {
-        let alert = NSAlert()
-        alert.messageText = "„\(name)“ ist im Zielordner bereits vorhanden."
-        alert.informativeText = "Was möchtest du tun?"
-        alert.addButton(withTitle: "Ersetzen")
-        alert.addButton(withTitle: "Beide behalten")
-        alert.addButton(withTitle: "Überspringen")
-        alert.showsSuppressionButton = true
-        alert.suppressionButton?.title = "Für alle weiteren Konflikte übernehmen"
-        let response = alert.runModal()
-        let forAll = alert.suppressionButton?.state == .on
-        switch response {
-        case .alertFirstButtonReturn: return (.replace, forAll)
-        case .alertSecondButtonReturn: return (.keepBoth, forAll)
-        default: return (.skip, forAll)
-        }
-    }
-
     // MARK: Löschen (im Hintergrund)
 
     static func trash(_ urls: [URL], window: NSWindow?, completion: @escaping () -> Void) {
@@ -395,16 +381,26 @@ enum FileOps {
 
     /// Endgültig löschen (Umschalt+Entf), mit Rückfrage. Nicht rückgängig machbar.
     static func deletePermanently(_ urls: [URL], window: NSWindow?, completion: @escaping () -> Void) {
+        let title = urls.count == 1 ? "„\(urls[0].lastPathComponent)“ endgültig löschen?"
+                                    : "\(urls.count) Elemente endgültig löschen?"
+        let info = urls.allSatisfy(Trash.contains)
+            ? "Das lässt sich nicht rückgängig machen."
+            : "Die Elemente werden nicht in den Papierkorb gelegt und können nicht wiederhergestellt werden."
+        guard confirmDeletion(title, info, "Endgültig löschen") else { return }
+        remove(urls, window: window, completion: completion)
+    }
+
+    private static func askDeletion(title: String, info: String, button: String) -> Bool {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = urls.count == 1
-            ? "„\(urls[0].lastPathComponent)“ endgültig löschen?"
-            : "\(urls.count) Elemente endgültig löschen?"
-        alert.informativeText = "Die Elemente werden nicht in den Papierkorb gelegt und können nicht wiederhergestellt werden."
-        alert.addButton(withTitle: "Endgültig löschen")
+        alert.messageText = title
+        alert.informativeText = info
+        alert.addButton(withTitle: button).hasDestructiveAction = true
         alert.addButton(withTitle: "Abbrechen")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        return alert.runModal() == .alertFirstButtonReturn
+    }
 
+    private static func remove(_ urls: [URL], window: NSWindow?, completion: @escaping () -> Void) {
         let progress = JobProgress()
         progress.setTotals(bytes: 0, items: urls.count)
         let panel = ProgressPanel(title: "\(Format.elements(urls.count)) \(urls.count == 1 ? "wird" : "werden") gelöscht",
@@ -423,6 +419,96 @@ enum FileOps {
                 panel.finish()
                 if !errors.isEmpty { showError(summary(errors), window: window) }
                 completion()
+            }
+        }
+    }
+
+    // MARK: Papierkorb
+
+    /// Leert den Papierkorb (auch die der angeschlossenen Laufwerke), mit Rückfrage. Nicht rückgängig machbar.
+    static func emptyTrash(window: NSWindow?, completion: @escaping () -> Void) {
+        let urls: [URL]
+        do { urls = try Trash.everything() } catch {
+            if Trash.isAccessError(error) { Trash.explainAccess() } else { showError(error.localizedDescription, window: window) }
+            return
+        }
+        let count = urls.filter { $0.lastPathComponent != ".DS_Store" }.count
+        guard count > 0 else { NSSound.beep(); return }
+        guard confirmDeletion("Papierkorb leeren?",
+                              "\(Format.elements(count)) \(count == 1 ? "wird" : "werden") endgültig gelöscht. Das lässt sich nicht rückgängig machen.",
+                              "Papierkorb leeren") else { return }
+        remove(urls, window: window, completion: completion)
+    }
+
+    /// Legt Elemente aus dem Papierkorb an ihren ursprünglichen Ort zurück. Fehlende Ordner werden neu angelegt.
+    static func restore(_ items: [(trashed: URL, origin: URL)], window: NSWindow?, completion: @escaping ([URL]) -> Void) {
+        var steps: [Step] = []
+        var applyToAll: Conflict?
+        var taken: Set<String> = [] // vollständige Pfade, klein geschrieben
+        for (src, origin) in items {
+            var dst = origin.standardizedFileURL
+            let dir = dst.deletingLastPathComponent()
+            let takenHere = { Set(taken.filter { ($0 as NSString).deletingLastPathComponent == dir.path.lowercased() }
+                                       .map { ($0 as NSString).lastPathComponent }) }
+            var replace = false
+            if taken.contains(dst.path.lowercased()) {
+                dst = availableURL(in: dir, for: dst, taken: takenHere())
+            } else if exists(dst) {
+                let choice: Conflict
+                if let all = applyToAll { choice = all } else {
+                    let (c, forAll) = resolveConflict(src, dst)
+                    choice = c
+                    if forAll { applyToAll = c }
+                }
+                switch choice {
+                case .skip: continue
+                case .replace: replace = true
+                case .keepBoth: dst = availableURL(in: dir, for: dst, taken: takenHere())
+                }
+            }
+            taken.insert(dst.path.lowercased())
+            steps.append(Step(source: src, destination: dst, replace: replace))
+        }
+        guard !steps.isEmpty else { completion([]); return }
+
+        let progress = JobProgress()
+        progress.setTotals(bytes: 0, items: steps.count)
+        let panel = ProgressPanel(title: "\(Format.elements(steps.count)) \(steps.count == 1 ? "wird" : "werden") zurückgelegt",
+                                  progress: progress, parent: window, showsBytes: false)
+        panel.start()
+        queue.async {
+            var moves: [FileUndo.Move] = []
+            var done: [URL] = []
+            var errors: [String] = []
+            for step in steps {
+                if progress.isCancelled { break }
+                progress.beginItem(step.destination.lastPathComponent)
+                var replaced: FileUndo.Move?
+                do {
+                    try fm.createDirectory(at: step.destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    if step.replace, let t = try moveToTrash(step.destination) {
+                        replaced = FileUndo.Move(from: step.destination, to: t)
+                    }
+                    if exists(step.destination) { throw CocoaError(.fileWriteFileExists) }
+                    try fm.moveItem(at: step.source, to: step.destination)
+                    if let replaced { moves.append(replaced) }
+                    moves.append(FileUndo.Move(from: step.source, to: step.destination))
+                    done.append(step.destination)
+                } catch {
+                    errors.append("\(step.destination.lastPathComponent): \(error.localizedDescription)")
+                    if let replaced {
+                        do { try Self.move(replaced.to, to: replaced.from) } catch {
+                            errors.append("Das ersetzte Element „\(replaced.from.lastPathComponent)“ liegt noch im Papierkorb: \(error.localizedDescription)")
+                        }
+                    }
+                }
+                progress.finishItem()
+            }
+            DispatchQueue.main.async {
+                panel.finish()
+                if !errors.isEmpty { showError(summary(errors), window: window) }
+                FileUndo.registerMoves(moves, name: "Zurücklegen")
+                completion(done)
             }
         }
     }

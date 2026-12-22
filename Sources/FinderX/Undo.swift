@@ -30,6 +30,7 @@ enum FileUndo {
     /// in umgekehrter Reihenfolge (erst das neue Element weg, dann das ersetzte zurück).
     static func registerMoves(_ moves: [Move], name: String) {
         guard !moves.isEmpty else { return }
+        Trash.remember(moves)
         let um = FileUndoManager.shared
         um.registerUndo(withTarget: target) { _ in
             let back = perform(moves.reversed().map { Move(from: $0.to, to: $0.from) })
@@ -42,6 +43,7 @@ enum FileUndo {
     /// und holt die dabei ersetzten Elemente (`replaced`) zurück.
     static func registerCreated(_ urls: [URL], replaced: [Move] = [], name: String) {
         guard !urls.isEmpty else { return }
+        Trash.remember(replaced)
         let um = FileUndoManager.shared
         um.registerUndo(withTarget: target) { _ in
             var moves: [Move] = []
@@ -68,7 +70,7 @@ enum FileUndo {
         for m in moves {
             do {
                 // Papierkorb nicht direkt beschreiben, sondern das System das machen lassen.
-                if m.to.pathComponents.contains(where: { $0 == ".Trash" || $0 == ".Trashes" }) {
+                if Trash.contains(m.to) {
                     if let r = try FileOps.moveToTrash(m.from) { done.append(Move(from: m.from, to: r)) }
                     continue
                 }

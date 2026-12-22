@@ -75,6 +75,11 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     private var allSorted = false
     /// Zeile je Element, damit Rückmeldungen (Ordnergrößen) nicht die ganze Liste durchsuchen.
     private var rowIndex: [ObjectIdentifier: Int] = [:]
+    /// Überschriften zu `items`; leer ohne Gruppierung. Alle Stellen (`selectedIndexes` usw.) zählen nur Einträge,
+    /// erst `row(of:)` und `path(of:)` rechnen die Überschriften der jeweiligen Ansicht ein.
+    private(set) var groups: [ItemGroup] = []
+    /// Gruppierung, mit der `items` zuletzt aufgebaut wurde.
+    private var appliedGrouping = Grouping.none
     private(set) var sortKey: FileColumn = .name
     private(set) var ascending = true
     private var renamingURL: URL?
@@ -89,14 +94,91 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         didSet {
             applyingColumns = true
             defer { applyingColumns = false }
-            folderColumn.isHidden = !isSearchResults
+            folderColumn.title = isTrash && !isSearchResults ? "Ursprünglicher Ort" : FileColumn.folder.title
+            folderColumn.isHidden = !isSearchResults && !isTrash
             // Bei Suchergebnissen steht "Ordner" direkt neben dem Namen.
             let idx = table.column(withIdentifier: FileColumn.folder.identifier)
             let name = table.column(withIdentifier: FileColumn.name.identifier)
             let to = idx < name ? name : name + 1
-            if isSearchResults, idx != to { table.moveColumn(idx, toColumn: to) }
+            if !folderColumn.isHidden, idx != to { table.moveColumn(idx, toColumn: to) }
         }
     }
+
+    /// Die Liste zeigt den Papierkorb: Die Spalte "Ordner" nennt dann den ursprünglichen Ort.
+    var isTrash = false {
+        didSet {
+            guard isTrash != oldValue else { return }
+            let search = isSearchResults
+            isSearchResults = search // Spalte anpassen
+            if !isTrash, sortKey == .folder { setSort(.name, ascending: true) }
+        }
+    }
+
+    // MARK: Gruppen
+
+    /// Wirkt beim nächsten `setItems` oder sofort über `setGrouping`.
+    var grouping = Grouping.none
+    private var activeGrouping: Grouping { isSearchResults ? .none : grouping }
+
+    func setGrouping(_ new: Grouping) {
+        guard new != grouping else { return }
+        grouping = new
+        applyFilterAndSort(keepSelection: true)
+    }
+
+    /// Tabellenzeile eines Eintrags.
+    func row(of index: Int) -> Int {
+        groups.isEmpty ? index : index + 1 + groupNumber(of: index)
+    }
+
+    /// Eintrag in einer Tabellenzeile; `nil` für Überschriften.
+    func index(ofRow row: Int) -> Int? {
+        guard row >= 0 else { return nil }
+        if groups.isEmpty { return row < items.count ? row : nil }
+        guard let g = headerGroup(before: row), row != groups[g].range.lowerBound + g else { return nil }
+        let index = row - g - 1
+        return index < items.count ? index : nil
+    }
+
+    /// Gruppe, deren Überschrift in dieser Tabellenzeile steht.
+    func group(atRow row: Int) -> Int? {
+        guard !groups.isEmpty, let g = headerGroup(before: row), row == groups[g].range.lowerBound + g else { return nil }
+        return g
+    }
+
+    func path(of index: Int) -> IndexPath {
+        guard !groups.isEmpty else { return IndexPath(item: index, section: 0) }
+        let g = groupNumber(of: index)
+        return IndexPath(item: index - groups[g].range.lowerBound, section: g)
+    }
+
+    func index(of path: IndexPath) -> Int? {
+        var index = path.item
+        if !groups.isEmpty {
+            guard path.section < groups.count, index < groups[path.section].range.count else { return nil }
+            index += groups[path.section].range.lowerBound
+        }
+        return index < items.count ? index : nil
+    }
+
+    func selectGroup(_ g: Int) {
+        guard g < groups.count else { return }
+        focus()
+        setSelection(IndexSet(integersIn: groups[g].range), scroll: false)
+    }
+
+    /// Letzte Gruppe, auf die `isBefore` zutrifft (halbierende Suche).
+    private func lastGroup(where isBefore: (Int) -> Bool) -> Int? {
+        var low = 0, high = groups.count
+        while low < high {
+            let mid = (low + high) / 2
+            if isBefore(mid) { low = mid + 1 } else { high = mid }
+        }
+        return low > 0 ? low - 1 : nil
+    }
+
+    private func groupNumber(of index: Int) -> Int { lastGroup { groups[$0].range.lowerBound <= index } ?? 0 }
+    private func headerGroup(before row: Int) -> Int? { lastGroup { groups[$0].range.lowerBound + $0 <= row } }
 
     // MARK: Spalten
 
@@ -118,7 +200,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             if c.width != state.width { c.width = state.width }
             if c.isHidden == state.visible { c.isHidden = !state.visible }
         }
-        if isSearchResults { isSearchResults = true } // "Ordner" wieder neben den Namen
+        if !folderColumn.isHidden { let s = isSearchResults; isSearchResults = s } // "Ordner" wieder neben den Namen
     }
 
     private func saveColumns() {
@@ -226,6 +308,8 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         collection.controller = self
         collection.register(FileIconItem.self, forItemWithIdentifier: FileIconItem.identifier)
         collection.register(FileRowItem.self, forItemWithIdentifier: FileRowItem.identifier)
+        collection.register(GroupHeaderView.self, forSupplementaryViewOfKind: NSCollectionView.elementKindSectionHeader,
+                            withIdentifier: GroupHeaderView.identifier)
         collection.registerForDraggedTypes([.fileURL])
         collection.setDraggingSourceOperationMask([.copy, .move, .link], forLocal: false)
         collection.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
@@ -302,9 +386,21 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             allItems.sort(by: precedes)
             allSorted = true
         }
-        let list = filter.isEmpty ? allItems : allItems.filter(matchesFilter)
-        if onlyIfChanged, list.elementsEqual(items, by: ===) { return false }
+        var list = filter.isEmpty ? allItems : allItems.filter(matchesFilter)
+        var newGroups: [ItemGroup] = []
+        if activeGrouping != .none {
+            let split = activeGrouping.split(list, sortKey: sortKey, ascending: ascending)
+            list = split.flatMap(\.items)
+            var start = 0
+            newGroups = split.map { group in
+                defer { start += group.items.count }
+                return ItemGroup(title: group.title, range: start..<start + group.items.count)
+            }
+        }
+        if onlyIfChanged, newGroups == groups, list.elementsEqual(items, by: ===) { return false }
         items = list
+        groups = newGroups
+        appliedGrouping = activeGrouping
         indexRows()
         reloadActiveView()
         return true
@@ -313,7 +409,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     /// Passt nur die Zeilen an, die dazugekommen, verschwunden oder geändert sind.
     /// `false`, wenn sich zu viel geändert hat; dann ist ein kompletter Neuaufbau schneller.
     private func patchItems(from old: [FileItem]) -> Bool {
-        guard !old.isEmpty, viewRowCount == items.count else { return false }
+        guard !old.isEmpty, appliedGrouping == activeGrouping, viewRowCount == items.count + groups.count else { return false }
         let oldIDs = Set(old.map(ObjectIdentifier.init)), newIDs = Set(allItems.map(ObjectIdentifier.init))
         let removed = IndexSet(items.indices.filter { !newIDs.contains(ObjectIdentifier(items[$0])) })
         let changed = allItems.filter { !oldIDs.contains(ObjectIdentifier($0)) }
@@ -325,6 +421,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
         let added = changed.filter(matchesFilter).sorted(by: precedes)
         if removed.isEmpty, added.isEmpty { return true }
+        guard groups.isEmpty, activeGrouping == .none else { return false } // Gruppen können entstehen oder verschwinden
         var list = items
         for r in removed.reversed() { list.remove(at: r) }
         var inserted = IndexSet()
@@ -359,7 +456,10 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     /// So viele Zeilen kennt die aktive Ansicht gerade.
     private var viewRowCount: Int {
-        mode == .details ? table.numberOfRows : collection.numberOfItems(inSection: 0)
+        guard mode != .details else { return table.numberOfRows }
+        let sections = collection.numberOfSections
+        // Überschriften mitzählen wie in der Tabelle
+        return (0..<sections).reduce(groups.isEmpty ? 0 : sections) { $0 + collection.numberOfItems(inSection: $1) }
     }
 
     private func indexRows() {
@@ -394,7 +494,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         case .type: result = a.typeDescription.localizedStandardCompare(b.typeDescription)
         case .ext: result = a.fileExtension.localizedStandardCompare(b.fileExtension)
         case .size: result = compare(a.sizeForSorting, b.sizeForSorting)
-        case .folder: result = a.url.deletingLastPathComponent().path.localizedStandardCompare(b.url.deletingLastPathComponent().path)
+        case .folder: result = a.shownFolder.localizedStandardCompare(b.shownFolder)
         }
         if result == .orderedSame { return a.displayName.localizedStandardCompare(b.displayName) == .orderedAscending }
         return ascending ? result == .orderedAscending : result == .orderedDescending
@@ -418,7 +518,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
             guard let self else { return }
             self.resortPending = false
-            guard self.sortKey == .size else { return }
+            guard self.sortKey == .size || self.activeGrouping == .size else { return }
             if self.isRenaming || NSEvent.pressedMouseButtons != 0 { self.scheduleResort(); return }
             self.applyFilterAndSort(keepSelection: true, onlyIfChanged: true)
         }
@@ -435,17 +535,18 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             FolderSizeCalculator.shared.calculate(item.url, owner: self) { [weak self, weak item] size in
                 guard let self, let item else { return }
                 item.folderSize = size
-                if self.sortKey == .size { self.scheduleResort() }
+                if self.sortKey == .size || self.activeGrouping == .size { self.scheduleResort() }
                 // Zelle direkt aktualisieren statt die Zeile neu zu laden (würde ein laufendes Umbenennen abbrechen).
-                if let row = self.rowIndex[ObjectIdentifier(item)], row < self.items.count, self.items[row] === item {
+                if let index = self.rowIndex[ObjectIdentifier(item)], index < self.items.count, self.items[index] === item {
+                    let row = self.row(of: index)
                     if self.mode == .details {
                         if row < self.table.numberOfRows,
                            let cell = self.table.view(atColumn: self.table.column(withIdentifier: FileColumn.size.identifier),
                                                       row: row, makeIfNecessary: false) as? NSTableCellView {
                             cell.textField?.stringValue = Format.size(size)
                         }
-                    } else if !self.mode.isGrid, !self.isRenaming, row < self.collection.numberOfItems(inSection: 0),
-                              let cell = self.collection.item(at: IndexPath(item: row, section: 0)) as? FileRowItem {
+                    } else if !self.mode.isGrid, !self.isRenaming,
+                              let cell = self.collection.item(at: self.path(of: index)) as? FileRowItem {
                         cell.configure(item, mode: self.mode, dimmed: self.isDimmed(item),
                                        scale: self.view.window?.backingScaleFactor ?? 2)
                     }
@@ -460,7 +561,8 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     // MARK: Auswahl
 
     var selectedIndexes: IndexSet {
-        mode == .details ? table.selectedRowIndexes : IndexSet(collection.selectionIndexPaths.map(\.item))
+        if mode != .details { return IndexSet(collection.selectionIndexPaths.compactMap(index(of:))) }
+        return groups.isEmpty ? table.selectedRowIndexes : IndexSet(table.selectedRowIndexes.compactMap(index(ofRow:)))
     }
 
     var selectedItems: [FileItem] {
@@ -471,12 +573,12 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     func setSelection(_ indexes: IndexSet, scroll: Bool = true) {
         let valid = indexes.filteredIndexSet { $0 < items.count }
         if mode == .details {
-            table.selectRowIndexes(valid, byExtendingSelection: false)
-            if scroll, let first = valid.first { table.scrollRowToVisible(first) }
+            table.selectRowIndexes(groups.isEmpty ? valid : IndexSet(valid.map(row(of:))), byExtendingSelection: false)
+            if scroll, let first = valid.first { table.scrollRowToVisible(row(of: first)) }
         } else {
-            collection.selectionIndexPaths = Set(valid.map { IndexPath(item: $0, section: 0) })
+            collection.selectionIndexPaths = Set(valid.map(path(of:)))
             if scroll, let first = valid.first {
-                collection.scrollToItems(at: [IndexPath(item: first, section: 0)], scrollPosition: .nearestHorizontalEdge)
+                collection.scrollToItems(at: [path(of: first)], scrollPosition: .nearestHorizontalEdge)
             }
             selectionDidChange() // programmatische Auswahl meldet die Sammlungsansicht nicht
         }
@@ -497,9 +599,8 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     /// Rechteck des ersten ausgewählten Elements (für das Teilen-Menü).
     var selectionAnchor: (NSView, NSRect) {
         guard let first = selectedIndexes.first else { return (activeView, activeView.visibleRect) }
-        if mode == .details { return (table, table.rect(ofRow: first)) }
-        let frame = collection.frameForItem(at: first)
-        return (collection, frame)
+        if mode == .details { return (table, table.rect(ofRow: row(of: first))) }
+        return (collection, collection.layoutAttributesForItem(at: path(of: first))?.frame ?? collection.visibleRect)
     }
 
     private func selectionDidChange() {
@@ -508,7 +609,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     private func reloadActiveView() {
-        if mode == .details { table.reloadData() } else { collection.reloadData() }
+        if mode == .details { table.reloadData() } else { configureLayout(); collection.reloadData() }
     }
 
     private func scrollToTop() {
@@ -532,8 +633,9 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     func refreshCutState() {
         if mode != .details {
-            for ip in collection.indexPathsForVisibleItems() where ip.item < items.count {
-                collection.item(at: ip)?.view.alphaValue = isDimmed(items[ip.item]) ? 0.5 : 1
+            for ip in collection.indexPathsForVisibleItems() {
+                guard let i = index(of: ip) else { continue }
+                collection.item(at: ip)?.view.alphaValue = isDimmed(items[i]) ? 0.5 : 1
             }
             return
         }
@@ -547,8 +649,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     private func applyDimming(_ rowView: NSTableRowView, row: Int) {
-        guard row < items.count else { return }
-        rowView.alphaValue = isDimmed(items[row]) ? 0.5 : 1
+        rowView.alphaValue = index(ofRow: row).map { isDimmed(items[$0]) } ?? false ? 0.5 : 1
     }
 
     /// Ausgeschnittene und ausgeblendete Elemente erscheinen blass (wie im Explorer).
@@ -561,10 +662,10 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     func beginRename(_ url: URL) {
         let key = url.pathKey
         let keys = PathKeyResolver()
-        guard let row = items.firstIndex(where: { keys.key(for: $0.url) == key }) else { return }
-        setSelection([row], scroll: true)
-        guard let field = nameField(forRow: row) else { return }
-        let item = items[row]
+        guard let index = items.firstIndex(where: { keys.key(for: $0.url) == key }) else { return }
+        setSelection([index], scroll: true)
+        guard let field = nameField(of: index) else { return }
+        let item = items[index]
         renamingURL = item.url
         renameCancelled = false
         field.stringValue = item.name
@@ -585,13 +686,13 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         }
     }
 
-    private func nameField(forRow row: Int) -> NSTextField? {
+    private func nameField(of index: Int) -> NSTextField? {
         if mode == .details {
             let nameCol = table.column(withIdentifier: FileColumn.name.identifier)
-            return (table.view(atColumn: nameCol, row: row, makeIfNecessary: true) as? NSTableCellView)?.textField
+            return (table.view(atColumn: nameCol, row: row(of: index), makeIfNecessary: true) as? NSTableCellView)?.textField
         }
         collection.layoutSubtreeIfNeeded()
-        guard let item = collection.item(at: IndexPath(item: row, section: 0)),
+        guard let item = collection.item(at: path(of: index)),
               let field = item.textField else { return nil }
         field.delegate = self
         return field
@@ -624,11 +725,11 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         let newName = field.stringValue
         if !renameCancelled, let newURL = FileOps.rename(url, to: newName, window: view.window) {
             browser?.reloadDirectory(select: [newURL])
-        } else if let row = items.firstIndex(where: { $0.url == url }) {
+        } else if let index = items.firstIndex(where: { $0.url == url }) {
             if mode == .details {
-                table.reloadData(forRowIndexes: [row], columnIndexes: IndexSet(integersIn: 0..<table.numberOfColumns))
+                table.reloadData(forRowIndexes: [row(of: index)], columnIndexes: IndexSet(integersIn: 0..<table.numberOfColumns))
             } else {
-                field.stringValue = items[row].displayName
+                field.stringValue = items[index].displayName
             }
         }
         browser?.renameDidEnd()
@@ -637,11 +738,35 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     // MARK: Table Data Source / Delegate
 
-    func numberOfRows(in tableView: NSTableView) -> Int { items.count }
+    func numberOfRows(in tableView: NSTableView) -> Int { items.count + groups.count }
+
+    func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { group(atRow: row) != nil }
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { group(atRow: row) == nil }
+
+    private func headerCell(_ group: ItemGroup) -> NSView {
+        let id = NSUserInterfaceItemIdentifier("cell.group")
+        let cell = table.makeView(withIdentifier: id, owner: self) as? NSTableCellView ?? {
+            let c = NSTableCellView()
+            c.identifier = id
+            let label = GroupHeaderView.makeLabel()
+            c.addSubview(label)
+            c.textField = label
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: c.leadingAnchor, constant: 4),
+                label.trailingAnchor.constraint(lessThanOrEqualTo: c.trailingAnchor, constant: -4),
+                label.centerYAnchor.constraint(equalTo: c.centerYAnchor),
+            ])
+            return c
+        }()
+        cell.textField?.stringValue = group.label
+        return cell
+    }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard let tableColumn, let col = FileColumn(rawValue: tableColumn.identifier.rawValue), row < items.count else { return nil }
-        let item = items[row]
+        if let g = group(atRow: row) { return headerCell(groups[g]) }
+        guard let tableColumn, let col = FileColumn(rawValue: tableColumn.identifier.rawValue),
+              let index = index(ofRow: row) else { return nil }
+        let item = items[index]
         let cell = makeCell(for: col)
         switch col {
         case .name:
@@ -670,7 +795,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
                 cell.textField?.stringValue = item.fileSize.map(Format.size) ?? ""
             }
         case .folder:
-            cell.textField?.stringValue = item.url.deletingLastPathComponent().path
+            cell.textField?.stringValue = item.shownFolder
                 .replacingOccurrences(of: FileManager.default.homeDirectoryForCurrentUser.path, with: "~")
         }
         return cell
@@ -731,24 +856,24 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
-        tableColumn?.identifier == FileColumn.name.identifier ? items[row].displayName : nil
+        tableColumn?.identifier == FileColumn.name.identifier ? index(ofRow: row).map { items[$0].displayName } : nil
     }
 
     @objc private func doubleClicked(_ sender: Any?) {
-        guard table.clickedRow >= 0 else { return }
+        guard index(ofRow: table.clickedRow) != nil else { return }
         browser?.openSelection(nil)
     }
 
     // MARK: Drag & Drop
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
-        items[row].url as NSURL
+        index(ofRow: row).map { items[$0].url as NSURL }
     }
 
     func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
                    proposedDropOperation op: NSTableView.DropOperation) -> NSDragOperation {
-        if op == .on, row >= 0, row < items.count, items[row].isFolder {
-            return DropHelper.operation(for: info, into: items[row].url)
+        if op == .on, let index = index(ofRow: row), items[index].isFolder {
+            return DropHelper.operation(for: info, into: items[index].url)
         }
         guard let dir = browser?.dropDirectory else { return [] }
         tableView.setDropRow(-1, dropOperation: .on)
@@ -758,8 +883,8 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
                    dropOperation op: NSTableView.DropOperation) -> Bool {
         let target: URL?
-        if row >= 0, row < items.count, op == .on, items[row].isFolder {
-            target = items[row].url
+        if op == .on, let index = index(ofRow: row), items[index].isFolder {
+            target = items[index].url
         } else {
             target = browser?.dropDirectory
         }
@@ -773,9 +898,9 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         menu.removeAllItems()
         if menu === headerMenu { fillHeaderMenu(); return }
         guard let browser else { return }
-        let row = mode == .details ? table.clickedRow : collection.clickedIndex
-        if row >= 0, !selectedIndexes.contains(row) {
-            setSelection([row], scroll: false)
+        let clicked = mode == .details ? index(ofRow: table.clickedRow) : collection.clickedIndex
+        if let clicked, !selectedIndexes.contains(clicked) {
+            setSelection([clicked], scroll: false)
         }
         func add(_ title: String, _ action: Selector, _ symbol: String? = nil, object: Any? = nil) {
             let i = NSMenuItem(title: title, action: action, keyEquivalent: "")
@@ -785,7 +910,9 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             menu.addItem(i)
         }
 
-        if row >= 0 {
+        if browser.isInTrash {
+            fillTrashMenu(menu, add: { add($0, $1, $2, object: $3) }, clicked: clicked != nil)
+        } else if clicked != nil {
             let sel = selectedItems
             add("Öffnen", #selector(BrowserViewController.openSelection(_:)), "arrow.up.forward.square")
             if sel.contains(where: \.isFolder) {
@@ -855,11 +982,45 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             }
             sortItem.submenu = sortMenu
             menu.addItem(sortItem)
+            let groupItem = NSMenuItem(title: "Gruppieren nach", action: nil, keyEquivalent: "")
+            groupItem.image = NSImage(systemSymbolName: "rectangle.grid.1x2", accessibilityDescription: nil)
+            groupItem.submenu = groupMenu()
+            menu.addItem(groupItem)
             add("Aktualisieren", #selector(BrowserViewController.refresh(_:)), "arrow.clockwise")
             menu.addItem(.separator())
             add("Im Terminal öffnen", #selector(BrowserViewController.openInTerminal(_:)), "terminal")
             add("Als Pfad kopieren", #selector(BrowserViewController.copyPath(_:)), "link")
             add("Eigenschaften", #selector(BrowserViewController.showProperties(_:)), "info.circle")
+        }
+    }
+
+    /// Auswahl der Gruppierung (Kontextmenü, Menüband).
+    func groupMenu() -> NSMenu {
+        let menu = NSMenu()
+        for g in Grouping.allCases {
+            let i = NSMenuItem(title: g.title, action: #selector(BrowserViewController.groupBy(_:)), keyEquivalent: "")
+            i.target = browser
+            i.representedObject = g.rawValue
+            menu.addItem(i)
+        }
+        return menu
+    }
+
+    private func fillTrashMenu(_ menu: NSMenu, add: (String, Selector, String?, Any?) -> Void, clicked: Bool) {
+        if clicked {
+            add("Zurücklegen", #selector(BrowserViewController.restoreFromTrash(_:)), "arrow.uturn.backward", nil)
+            menu.addItem(.separator())
+            add("Ausschneiden", #selector(BrowserViewController.cut(_:)), "scissors", nil)
+            add("Kopieren", #selector(BrowserViewController.copy(_:)), "doc.on.doc", nil)
+            add("Verschieben nach …", #selector(BrowserViewController.moveTo(_:)), "folder", nil)
+            menu.addItem(.separator())
+            add("Endgültig löschen …", #selector(BrowserViewController.deletePermanently(_:)), "trash.slash", nil)
+            add("Eigenschaften", #selector(BrowserViewController.showProperties(_:)), "info.circle", nil)
+        } else {
+            setSelection([], scroll: false)
+            add("Papierkorb leeren …", #selector(BrowserViewController.emptyTrash(_:)), "trash.slash", nil)
+            menu.addItem(.separator())
+            add("Aktualisieren", #selector(BrowserViewController.refresh(_:)), "arrow.clockwise", nil)
         }
     }
 
@@ -915,12 +1076,7 @@ extension FileListController {
         tableScroll.isHidden = newMode != .details
         collectionScroll.isHidden = newMode == .details
         if newMode != .details {
-            let horizontal = newMode == .list // "Liste" läuft spaltenweise von oben nach unten
-            flowLayout.scrollDirection = horizontal ? .horizontal : .vertical
-            flowLayout.minimumInteritemSpacing = newMode.isGrid ? 4 : 2
-            flowLayout.minimumLineSpacing = newMode.isGrid ? 6 : (horizontal ? 12 : 2)
-            collectionScroll.hasHorizontalScroller = horizontal
-            collectionScroll.hasVerticalScroller = !horizontal
+            configureLayout()
             collection.reloadData()
             collection.collectionViewLayout?.invalidateLayout()
         } else {
@@ -930,6 +1086,17 @@ extension FileListController {
         if hadFocus { focus() }
     }
 
+    private func configureLayout() {
+        // "Liste" läuft spaltenweise von oben nach unten; mit Überschriften zeilenweise.
+        let horizontal = mode == .list && groups.isEmpty
+        let direction: NSCollectionView.ScrollDirection = horizontal ? .horizontal : .vertical
+        if flowLayout.scrollDirection != direction { flowLayout.scrollDirection = direction }
+        flowLayout.minimumInteritemSpacing = mode.isGrid ? 4 : 2
+        flowLayout.minimumLineSpacing = mode.isGrid ? 6 : (horizontal ? 12 : 2)
+        collectionScroll.hasHorizontalScroller = horizontal
+        collectionScroll.hasVerticalScroller = !horizontal
+    }
+
     /// Strg+Mausrad
     func zoom(bigger: Bool) {
         browser?.applyViewMode(mode.step(bigger: bigger))
@@ -937,17 +1104,35 @@ extension FileListController {
 
     // MARK: Collection Data Source / Delegate
 
+    func numberOfSections(in collectionView: NSCollectionView) -> Int { max(1, groups.count) }
+
     func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
-        items.count
+        guard !groups.isEmpty else { return section == 0 ? items.count : 0 }
+        return section < groups.count ? groups[section].range.count : 0
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, layout collectionViewLayout: NSCollectionViewLayout,
+                        referenceSizeForHeaderInSection section: Int) -> NSSize {
+        groups.isEmpty ? .zero : NSSize(width: collectionView.bounds.width, height: 28)
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, viewForSupplementaryElementOfKind kind: String,
+                        at indexPath: IndexPath) -> NSView {
+        let view = collectionView.makeSupplementaryView(ofKind: kind, withIdentifier: GroupHeaderView.identifier, for: indexPath)
+        if let header = view as? GroupHeaderView, indexPath.section < groups.count {
+            header.label.stringValue = groups[indexPath.section].label
+            header.onClick = { [weak self] in self?.selectGroup(indexPath.section) }
+        }
+        return view
     }
 
     func collectionView(_ collectionView: NSCollectionView,
                         itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
         let scale = view.window?.backingScaleFactor ?? 2
-        guard indexPath.item < items.count else {
+        guard let index = index(of: indexPath) else {
             return collectionView.makeItem(withIdentifier: FileIconItem.identifier, for: indexPath)
         }
-        let item = items[indexPath.item]
+        let item = items[index]
         if mode.isGrid {
             let cell = collectionView.makeItem(withIdentifier: FileIconItem.identifier, for: indexPath)
             (cell as? FileIconItem)?.configure(item, iconSize: mode.iconSize, dimmed: isDimmedItem(item), scale: scale)
@@ -985,14 +1170,13 @@ extension FileListController {
 
     func collectionView(_ collectionView: NSCollectionView,
                         pasteboardWriterForItemAt indexPath: IndexPath) -> NSPasteboardWriting? {
-        items[indexPath.item].url as NSURL
+        index(of: indexPath).map { items[$0].url as NSURL }
     }
 
     func collectionView(_ collectionView: NSCollectionView, validateDrop info: NSDraggingInfo,
                         proposedIndexPath: AutoreleasingUnsafeMutablePointer<NSIndexPath>,
                         dropOperation: UnsafeMutablePointer<NSCollectionView.DropOperation>) -> NSDragOperation {
-        let index = (proposedIndexPath.pointee as IndexPath).item
-        if dropOperation.pointee == .on, index < items.count, items[index].isFolder {
+        if dropOperation.pointee == .on, let index = index(of: proposedIndexPath.pointee as IndexPath), items[index].isFolder {
             return DropHelper.operation(for: info, into: items[index].url)
         }
         guard let dir = browser?.dropDirectory else { return [] }
@@ -1002,8 +1186,8 @@ extension FileListController {
     func collectionView(_ collectionView: NSCollectionView, acceptDrop info: NSDraggingInfo,
                         indexPath: IndexPath, dropOperation: NSCollectionView.DropOperation) -> Bool {
         let target: URL?
-        if dropOperation == .on, indexPath.item < items.count, items[indexPath.item].isFolder {
-            target = items[indexPath.item].url
+        if dropOperation == .on, let index = index(of: indexPath), items[index].isFolder {
+            target = items[index].url
         } else {
             target = browser?.dropDirectory
         }
@@ -1071,8 +1255,8 @@ final class FileTableView: NSTableView {
     /// Mittlere Maustaste auf einem Ordner öffnet ihn in einem neuen Tab.
     override func otherMouseDown(with event: NSEvent) {
         let row = self.row(at: convert(event.locationInWindow, from: nil))
-        if event.buttonNumber == 2, row >= 0, let item = controller?.items[row], item.isFolder {
-            controller?.browser?.openTab(item.url, inBackground: true)
+        if event.buttonNumber == 2, let controller, let index = controller.index(ofRow: row), controller.items[index].isFolder {
+            controller.browser?.openTab(controller.items[index].url, inBackground: true)
         } else {
             super.otherMouseDown(with: event)
         }
@@ -1082,6 +1266,8 @@ final class FileTableView: NSTableView {
     override func mouseDown(with event: NSEvent) {
         let row = self.row(at: convert(event.locationInWindow, from: nil))
         if row < 0 { deselectAll(nil) }
+        // Klick auf eine Überschrift markiert die Gruppe (wie im Explorer).
+        if let g = controller?.group(atRow: row) { controller?.selectGroup(g); return }
         super.mouseDown(with: event)
     }
 

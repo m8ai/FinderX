@@ -19,6 +19,8 @@ final class FileItem {
     let fileSize: Int64?
     let typeDescription: String
     let contentType: UTType?
+    /// Im Papierkorb: wo das Element vorher lag. Wird nur gesetzt, bevor die Liste den Eintrag kennt.
+    var origin: URL?
     /// Asynchron berechnete Ordnergröße.
     var folderSize: Int64?
 
@@ -27,6 +29,12 @@ final class FileItem {
 
     /// War die Datei beim Einlesen vorhanden?
     var exists: Bool { stamp != nil }
+
+    /// Inhalt der Spalte "Ordner" bzw. "Ursprünglicher Ort".
+    var shownFolder: String {
+        if let origin { return origin.deletingLastPathComponent().path }
+        return Trash.contains(url) ? "Unbekannt" : url.deletingLastPathComponent().path
+    }
 
     var fileExtension: String { isFolder ? "" : url.pathExtension }
 
@@ -196,6 +204,7 @@ enum Format {
 
     /// Anzeigename eines Pfades (lokalisiert, Volumes mit Namen).
     static func displayName(_ url: URL) -> String {
+        if Trash.isRoot(url) { return "Papierkorb" }
         if url.path == "/" {
             return (try? url.resourceValues(forKeys: [.volumeNameKey]).volumeName) ?? "Macintosh HD"
         }

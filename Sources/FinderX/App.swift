@@ -14,7 +14,7 @@ struct FinderXMain {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var pendingOpenURLs: [URL] = []
     private var didLaunch = false
 
@@ -71,6 +71,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func newWindow(_ sender: Any?) {
         WindowManager.shared.newWindow(url: nil)
+    }
+
+    @objc func reopenClosedTab(_ sender: Any?) { WindowManager.shared.reopenClosedTab(sender) }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        item.action != #selector(reopenClosedTab(_:)) || WindowManager.shared.canReopenTab
     }
 
     @objc func showSettings(_ sender: Any?) {

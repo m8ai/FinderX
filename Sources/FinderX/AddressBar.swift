@@ -102,7 +102,7 @@ final class AddressBar: NSView, NSTextFieldDelegate {
         var u = url.standardizedFileURL
         while true {
             chain.insert(u, at: 0)
-            if u.path == "/" { break }
+            if u.path == "/" || Trash.isRoot(u) { break }
             let parent = u.deletingLastPathComponent()
             if parent.path == u.path { break }
             u = parent

@@ -124,6 +124,10 @@ enum DropHelper {
     static func operation(for info: NSDraggingInfo, into dir: URL) -> NSDragOperation {
         let sources = urls(from: info)
         guard !sources.isEmpty else { return [] }
+        if Trash.isRoot(dir) { // Ablegen im Papierkorb löscht
+            return info.draggingSourceOperationMask.contains(.move) && !sources.contains(where: Trash.contains) ? .move : []
+        }
+        if Trash.contains(dir) { return [] }
         let target = dir.standardizedFileURL.path
         if sources.contains(where: { target == $0.standardizedFileURL.path || target.hasPrefix($0.standardizedFileURL.path + "/") }) {
             return []

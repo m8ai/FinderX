@@ -21,7 +21,7 @@ final class FileOpsTests: XCTestCase {
         conflictCount = 0
         conflictAnswer = (.skip, false)
         FileOps.reportError = { [unowned self] in errors.append($0) }
-        FileOps.resolveConflict = { [unowned self] _ in conflictCount += 1; return conflictAnswer }
+        FileOps.resolveConflict = { [unowned self] _, _ in conflictCount += 1; return conflictAnswer }
         FileOps.moveToTrash = { [trashDir, fm] url in
             let dst = trashDir!.appendingPathComponent(UUID().uuidString + "-" + url.lastPathComponent)
             try fm.moveItem(at: url, to: dst)

@@ -26,6 +26,7 @@ enum MainMenu {
         // Datei
         let file = submenu(main, "Datei")
         file.addItem(item("Neuer Tab", #selector(BrowserWindowController.newTab(_:)), "t"))
+        file.addItem(item("Geschlossenen Tab wieder öffnen", #selector(AppDelegate.reopenClosedTab(_:)), "t", [.command, .shift]))
         file.addItem(item("Neues Fenster", #selector(AppDelegate.newWindow(_:)), "n"))
         file.addItem(item("Neuer Ordner", #selector(BrowserViewController.newFolder(_:)), "n", [.command, .shift]))
         file.addItem(item("Neues Textdokument", #selector(BrowserViewController.newTextFile(_:)), "n", [.command, .option]))
@@ -59,6 +60,9 @@ enum MainMenu {
         edit.addItem(item("In den Papierkorb legen", #selector(BrowserViewController.moveToTrash(_:)), "\u{8}"))
         edit.addItem(item("Endgültig löschen …", #selector(BrowserViewController.deletePermanently(_:)), "\u{8}", [.command, .option]))
         edit.addItem(.separator())
+        edit.addItem(item("Aus dem Papierkorb zurücklegen", #selector(BrowserViewController.restoreFromTrash(_:))))
+        edit.addItem(item("Papierkorb leeren …", #selector(BrowserViewController.emptyTrash(_:)), "\u{8}", [.command, .shift]))
+        edit.addItem(.separator())
         edit.addItem(item("Als Pfad kopieren", #selector(BrowserViewController.copyPath(_:)), "c", [.command, .option]))
 
         // Ansicht
@@ -68,6 +72,15 @@ enum MainMenu {
             it.representedObject = mode.rawValue
             view.addItem(it)
         }
+        view.addItem(.separator())
+        let groups = NSMenuItem(title: "Gruppieren nach", action: nil, keyEquivalent: "")
+        groups.submenu = NSMenu()
+        for g in Grouping.allCases {
+            let it = item(g.title, #selector(BrowserViewController.groupBy(_:)))
+            it.representedObject = g.rawValue
+            groups.submenu?.addItem(it)
+        }
+        view.addItem(groups)
         view.addItem(.separator())
         view.addItem(item("Ausgeblendete Elemente", #selector(BrowserViewController.toggleHidden(_:)), ".", [.command, .shift]))
         view.addItem(item("Dateiendungen", #selector(BrowserViewController.toggleExtensions(_:))))
@@ -94,6 +107,7 @@ enum MainMenu {
         go.addItem(place("Dokumente", home.appendingPathComponent("Documents"), "o"))
         go.addItem(place("Downloads", home.appendingPathComponent("Downloads"), "l", [.command, .option]))
         go.addItem(place("Programme", URL(fileURLWithPath: "/Applications"), "a"))
+        go.addItem(place("Papierkorb", Trash.home, ""))
         go.addItem(.separator())
         go.addItem(item("Gehe zu Ordner …", #selector(BrowserViewController.focusAddressBar(_:)), "g", [.command, .shift]))
         go.addItem(item("Suchen", #selector(BrowserViewController.focusSearch(_:)), "f"))

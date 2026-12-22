@@ -6,6 +6,12 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
     private(set) var currentURL: URL
     private var backStack: [URL] = []
     private var forwardStack: [URL] = []
+
+    typealias History = (back: [URL], forward: [URL])
+    var history: History {
+        get { (backStack, forwardStack) }
+        set { (backStack, forwardStack) = newValue; updateNavButtons() }
+    }
     var titleDidChange: ((String, URL?) -> Void)?
 
     private let addressBar = AddressBar()
@@ -217,7 +223,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
     // MARK: Navigation
 
     func navigate(to url: URL, recordHistory: Bool = true, select: [URL]? = nil) {
-        var target = url.standardizedFileURL
+        var target = Trash.isRoot(url) ? Trash.home : url.standardizedFileURL
         if let resolved = try? URL(resolvingAliasFileAt: target), resolved != target { target = resolved.standardizedFileURL }
         if isSearching { endSearch(reload: false) }
         let from = pendingURL ?? currentURL
@@ -265,7 +271,10 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         }
         let known = reuse && !isNewFolder ? folderItems : []
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Result { try FileItem.load(directory: url, showHidden: showHidden, reusing: known) }
+            let result = Result {
+                Trash.isRoot(url) ? try Trash.load(showHidden: showHidden, reusing: known)
+                                  : try FileItem.load(directory: url, showHidden: showHidden, reusing: known)
+            }
             DispatchQueue.main.async {
                 guard let self, generation == self.loadGeneration else { return }
                 self.loadInFlight = false
@@ -274,6 +283,11 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
                     self.statusBar.setActivity(nil)
                 }
                 switch result {
+                case .failure(let error) where Trash.isRoot(url) && Trash.isAccessError(error):
+                    // Kein Dialog: Der Tab bleibt im Papierkorb und erklärt dort, was fehlt.
+                    self.apply(url, items: [], select: nil, keepSelection: false)
+                    self.showTrashNotice(true)
+                    completion?(true)
                 case .failure(let error):
                     if isNewFolder { self.showAccessError(url, error) }
                     completion?(false)
@@ -299,6 +313,9 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         }
         currentURL = url
         folderItems = items
+        showTrashNotice(false)
+        fileList.isTrash = Trash.isRoot(url)
+        fileList.grouping = Preferences.grouping(for: url)
         fileList.setMode(Preferences.viewMode(for: url))
         fileList.setItems(items, select: select, keepSelection: keepSelection)
         addressBar.setURL(url)
@@ -337,6 +354,40 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
     func renameDidEnd() {
         if refreshAgain { directoryChangedOnDisk() }
     }
+
+    /// Hinweis in der leeren Liste, solange macOS den Papierkorb nicht freigibt.
+    private(set) var trashNotice: NSView?
+
+    private func showTrashNotice(_ show: Bool) {
+        guard show != (trashNotice != nil) else { return }
+        guard show else { trashNotice?.removeFromSuperview(); trashNotice = nil; return }
+        let title = NSTextField(labelWithString: Trash.accessTitle)
+        title.font = .boldSystemFont(ofSize: 14)
+        title.alignment = .center
+        let text = NSTextField(wrappingLabelWithString: Trash.accessText)
+        text.textColor = .secondaryLabelColor
+        text.alignment = .center
+        text.isSelectable = false
+        let settings = NSButton(title: "Systemeinstellungen öffnen", target: self, action: #selector(openPrivacySettings(_:)))
+        let finder = NSButton(title: "Im Finder öffnen", target: self, action: #selector(openTrashInFinder(_:)))
+        let buttons = NSStackView(views: [settings, finder])
+        let stack = NSStackView(views: [title, text, buttons])
+        stack.orientation = .vertical
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        let host = fileList.view
+        host.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: host.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: host.centerYAnchor),
+            text.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
+            stack.widthAnchor.constraint(lessThanOrEqualTo: host.widthAnchor, constant: -32),
+        ])
+        trashNotice = stack
+    }
+
+    @objc private func openPrivacySettings(_ sender: Any?) { Privacy.openSystemSettings() }
+    @objc private func openTrashInFinder(_ sender: Any?) { Trash.openInFinder() }
 
     private func showAccessError(_ url: URL, _ error: Error) {
         let alert = NSAlert()
@@ -405,7 +456,16 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
 
     private func updateCommandState() {
         commandBar.update(selectionCount: fileList.selectedItems.count,
-                          canPaste: FileClipboard.shared.canPaste && !isSearching)
+                          canPaste: FileClipboard.shared.canPaste && !isSearching && !isInTrash,
+                          inTrash: isInTrash, canRestore: canRestore)
+    }
+
+    /// Zeigt der Tab den Papierkorb oder einen gelöschten Ordner darin?
+    var isInTrash: Bool { Trash.isRoot(currentURL) || Trash.contains(currentURL) }
+
+    /// Zurücklegen geht nur für die gelöschten Elemente selbst, nicht für Teile davon.
+    private var canRestore: Bool {
+        !isSearching && Trash.isRoot(currentURL) && !fileList.selectedIndexes.isEmpty
     }
 
     var currentSort: (String, Bool) { (fileList.sortKey.rawValue, fileList.ascending) }
@@ -417,6 +477,10 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         let op = DropHelper.operation(for: info, into: dir)
         guard !op.isEmpty else { return false }
         let sources = DropHelper.urls(from: info)
+        if Trash.isRoot(dir) {
+            FileOps.trash(sources, window: view.window) { [weak self] in self?.reloadDirectory(keepSelection: true) }
+            return true
+        }
         FileOps.transfer(sources, into: dir, move: op == .move, window: view.window,
                          completion: { [weak self] done in
                              guard let self else { return }
@@ -519,6 +583,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         let sel = fileList.selectedItems
         guard !sel.isEmpty else { return }
         if sel.count == 1, sel[0].isFolder { navigate(to: sel[0].url); return }
+        if sel.contains(where: { Trash.contains($0.url) }) { showProperties(sender); return } // wie im Windows-Papierkorb
         for item in sel {
             if item.isFolder {
                 openTab(item.url)
@@ -559,7 +624,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
 
     @objc func paste(_ sender: Any?) {
         let target = ((sender as? NSMenuItem)?.representedObject as? URL) ?? currentURL
-        guard !isSearching || (sender as? NSMenuItem)?.representedObject != nil else { NSSound.beep(); return }
+        guard !isSearching || (sender as? NSMenuItem)?.representedObject != nil, !isInTrash else { NSSound.beep(); return }
         let clip = FileClipboard.shared
         let sources = clip.urls
         guard !sources.isEmpty else { NSSound.beep(); return }
@@ -575,39 +640,65 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
     }
 
     @objc func renameSelection(_ sender: Any?) {
-        guard fileList.selectedItems.count == 1, let url = fileList.selectedURLs.first else { return }
+        guard fileList.selectedItems.count == 1, let url = fileList.selectedURLs.first, !Trash.contains(url) else { return }
         fileList.beginRename(url)
     }
 
     @objc func moveToTrash(_ sender: Any?) {
         let urls = fileList.selectedURLs
         guard !urls.isEmpty else { return }
-        FileOps.trash(urls, window: view.window) { [weak self] in
-            guard let self else { return }
-            if self.isSearching {
-                let removed = Set(urls)
-                self.fileList.setItems(self.fileList.items.filter { !removed.contains($0.url) })
-            } else {
-                self.reloadDirectory(keepSelection: true)
+        if urls.contains(where: Trash.contains) { deletePermanently(sender); return } // liegt schon im Papierkorb
+        FileOps.trash(urls, window: view.window) { [weak self] in self?.showRemoval(of: urls) }
+    }
+
+    /// Gelöschte Einträge verschwinden lassen; Suchergebnisse werden dafür nicht neu gesucht.
+    private func showRemoval(of urls: [URL]) {
+        if isSearching {
+            let removed = Set(urls.filter { !FileOps.exists($0) })
+            fileList.setItems(fileList.items.filter { !removed.contains($0.url) })
+        } else {
+            reloadDirectory(keepSelection: true)
+        }
+    }
+
+    @objc func restoreFromTrash(_ sender: Any?) {
+        guard canRestore else { return }
+        let items = fileList.selectedItems
+        var plan = items.compactMap { item in item.origin.map { (trashed: item.url, origin: $0) } }
+        let unknown = items.filter { $0.origin == nil }
+        if !unknown.isEmpty {
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.canCreateDirectories = true
+            panel.prompt = "Zurücklegen"
+            panel.message = unknown.count == 1
+                ? "Der ursprüngliche Ort von „\(unknown[0].name)“ ist nicht bekannt. Wohin zurücklegen?"
+                : "Der ursprüngliche Ort von \(unknown.count) Elementen ist nicht bekannt. Wohin zurücklegen?"
+            if panel.runModal() == .OK, let dir = panel.url {
+                plan += unknown.map { ($0.url, dir.appendingPathComponent($0.name)) }
             }
         }
+        FileOps.restore(plan, window: view.window) { [weak self] _ in self?.reloadDirectory(keepSelection: true) }
+    }
+
+    @objc func emptyTrash(_ sender: Any?) {
+        FileOps.emptyTrash(window: view.window) { [weak self] in self?.reloadDirectory(keepSelection: true) }
     }
 
     @objc func deletePermanently(_ sender: Any?) {
         let urls = fileList.selectedURLs
         guard !urls.isEmpty else { return }
-        FileOps.deletePermanently(urls, window: view.window) { [weak self] in
-            self?.reloadDirectory(keepSelection: true)
-        }
+        FileOps.deletePermanently(urls, window: view.window) { [weak self] in self?.showRemoval(of: urls) }
     }
 
     @objc func newFolder(_ sender: Any?) {
-        guard !isSearching, let url = FileOps.newFolder(in: currentURL, window: view.window) else { return }
+        guard !isSearching, !isInTrash, let url = FileOps.newFolder(in: currentURL, window: view.window) else { return }
         reloadDirectory(select: [url]) { [weak self] in self?.fileList.beginRename(url) }
     }
 
     @objc func newTextFile(_ sender: Any?) {
-        guard !isSearching, let url = FileOps.newTextFile(in: currentURL, window: view.window) else { return }
+        guard !isSearching, !isInTrash, let url = FileOps.newTextFile(in: currentURL, window: view.window) else { return }
         reloadDirectory(select: [url]) { [weak self] in self?.fileList.beginRename(url) }
     }
 
@@ -719,7 +810,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
 
     @objc func compressSelection(_ sender: Any?) {
         let urls = fileList.selectedURLs
-        guard !urls.isEmpty else { return }
+        guard !urls.isEmpty, !isInTrash else { return }
         FileOps.compress(urls, window: view.window) { [weak self] zip in
             guard let self, let zip else { return }
             self.reloadDirectory(select: [zip]) { [weak self] in self?.fileList.beginRename(zip) }
@@ -727,6 +818,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
     }
 
     @objc func extractSelection(_ sender: Any?) {
+        guard !isInTrash else { return }
         let zips = fileList.selectedURLs.filter { $0.pathExtension.lowercased() == "zip" }
         for zip in zips {
             FileOps.extract(zip, window: view.window) { [weak self] folder in
@@ -782,6 +874,12 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         fileList.setMode(mode)
     }
 
+    @objc func groupBy(_ sender: Any?) {
+        guard let raw = (sender as? NSMenuItem)?.representedObject as? String, let g = Grouping(rawValue: raw) else { return }
+        Preferences.setGrouping(g, for: currentURL)
+        fileList.setGrouping(g)
+    }
+
     @objc func sortAscending(_ sender: Any?) { fileList.setSort(fileList.sortKey, ascending: true) }
     @objc func sortDescending(_ sender: Any?) { fileList.setSort(fileList.sortKey, ascending: false) }
 
@@ -794,18 +892,25 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
              #selector(share(_:)), #selector(openSelection(_:)):
             return count > 0
         case #selector(renameSelection(_:)):
-            return count == 1
-        case #selector(copyTo(_:)), #selector(moveTo(_:)), #selector(compressSelection(_:)):
+            return count == 1 && !isInTrash
+        case #selector(copyTo(_:)), #selector(moveTo(_:)):
             return count > 0
+        case #selector(compressSelection(_:)):
+            return count > 0 && !isInTrash
+        case #selector(restoreFromTrash(_:)):
+            return canRestore
+        case #selector(groupBy(_:)):
+            item.state = (item.representedObject as? String) == fileList.grouping.rawValue ? .on : .off
+            return !isSearching
         case #selector(extractSelection(_:)):
-            return fileList.selectedURLs.contains { $0.pathExtension.lowercased() == "zip" }
+            return !isInTrash && fileList.selectedURLs.contains { $0.pathExtension.lowercased() == "zip" }
         case #selector(togglePreviewPane(_:)):
             item.state = Preferences.showPreviewPane ? .on : .off
             return true
         case #selector(paste(_:)):
-            return FileClipboard.shared.canPaste && (!isSearching || item.representedObject != nil)
+            return FileClipboard.shared.canPaste && !isInTrash && (!isSearching || item.representedObject != nil)
         case #selector(newFolder(_:)), #selector(newTextFile(_:)):
-            return !isSearching
+            return !isSearching && !isInTrash
         case #selector(goBack(_:)):
             return !backStack.isEmpty || isSearching
         case #selector(goForward(_:)):

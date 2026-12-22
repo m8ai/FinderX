@@ -8,6 +8,49 @@ final class WindowManager {
     var savePending = false
     var lastClose = Date.distantPast
 
+    private struct ClosedTab {
+        let url: URL
+        let history: BrowserViewController.History
+        /// Stelle in der Tab-Leiste und ein Fenster, das damals daneben lag.
+        let index: Int
+        weak var neighbor: BrowserWindowController?
+    }
+    private var closedTabs: [ClosedTab] = []
+
+    var canReopenTab: Bool { !closedTabs.isEmpty }
+
+    func rememberClosed(_ wc: BrowserWindowController) {
+        let tabs = (wc.window?.tabbedWindows ?? []).compactMap { $0.windowController as? BrowserWindowController }
+        closedTabs.append(ClosedTab(url: wc.browser.currentURL, history: wc.browser.history,
+                                    index: tabs.firstIndex { $0 === wc } ?? 0,
+                                    neighbor: tabs.first { $0 !== wc && !$0.isClosing }))
+        if closedTabs.count > 25 { closedTabs.removeFirst() }
+    }
+
+    /// Öffnet den zuletzt geschlossenen Tab wieder, an seiner alten Stelle und mit seinem Verlauf.
+    @objc func reopenClosedTab(_ sender: Any?) {
+        while let tab = closedTabs.popLast() {
+            guard Session.isFolder(tab.url.path) else { continue } // Ordner inzwischen weg: den davor versuchen
+            let wc: BrowserWindowController
+            if let host = tab.neighbor.flatMap({ $0.isClosing ? nil : $0 }) ?? frontController, let window = host.window {
+                wc = BrowserWindowController(url: tab.url)
+                controllers.append(wc)
+                let tabs = window.tabbedWindows ?? [window]
+                if tab.index < tabs.count {
+                    tabs[tab.index].addTabbedWindow(wc.window!, ordered: .below)
+                } else {
+                    tabs[tabs.count - 1].addTabbedWindow(wc.window!, ordered: .above)
+                }
+                wc.window?.makeKeyAndOrderFront(nil)
+            } else {
+                wc = newWindow(url: tab.url)
+            }
+            wc.browser.history = tab.history
+            return
+        }
+        NSSound.beep()
+    }
+
     var frontController: BrowserWindowController? {
         (NSApp.keyWindow ?? NSApp.mainWindow)?.windowController as? BrowserWindowController
             ?? controllers.last

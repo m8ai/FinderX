@@ -69,6 +69,7 @@ final class SidebarNode {
         case home.appendingPathComponent("Music").path: symbol = "music.note"
         case home.appendingPathComponent("Movies").path: symbol = "film"
         case "/Applications": symbol = "square.grid.3x3"
+        case Trash.home.path: symbol = "trash"
         default: symbol = nil
         }
         if let symbol, let img = NSImage(systemSymbolName: symbol, accessibilityDescription: title) { return img }
@@ -151,6 +152,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
                 SidebarNode(url: URL(fileURLWithPath: "/Applications"), title: "Programme", expandable: false),
             ].filter { FileManager.default.fileExists(atPath: $0.url!.path) }
             nodes += Preferences.pinnedFolders.map { SidebarNode(url: $0, expandable: false, pinned: true) }
+            nodes.append(SidebarNode(url: Trash.home, title: "Papierkorb", expandable: false))
             return nodes
         }
         let mac = SidebarNode(header: "Dieser Mac") {
@@ -333,7 +335,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
     // MARK: Drag & Drop auf Ordner im Baum
 
     func outlineView(_ outlineView: NSOutlineView, pasteboardWriterForItem item: Any) -> NSPasteboardWriting? {
-        guard let node = item as? SidebarNode, let url = node.url else { return nil }
+        guard let node = item as? SidebarNode, let url = node.url, !Trash.isRoot(url) else { return nil }
         return url as NSURL
     }
 
@@ -366,6 +368,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         add("Öffnen", #selector(menuOpen(_:)))
         add("In neuem Tab öffnen", #selector(menuOpenTab(_:)))
         menu.addItem(.separator())
+        if Trash.isRoot(url) { add("Papierkorb leeren …", #selector(menuEmptyTrash(_:))); return }
         if node.isPinned {
             add("Vom Schnellzugriff lösen", #selector(menuUnpin(_:)))
         } else if !Preferences.pinnedFolders.contains(url) {
@@ -382,6 +385,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
 
     @objc private func menuOpen(_ s: Any?) { if let u = menuNode?.url { browser?.navigate(to: u) } }
     @objc private func menuOpenTab(_ s: Any?) { if let u = menuNode?.url { browser?.openTab(u) } }
+    @objc private func menuEmptyTrash(_ s: Any?) { browser?.emptyTrash(s) }
     @objc private func menuPin(_ s: Any?) { if let u = menuNode?.url { Preferences.pinnedFolders.append(u) } }
     @objc private func menuUnpin(_ s: Any?) {
         if let u = menuNode?.url { Preferences.pinnedFolders.removeAll { $0.path == u.path } }
