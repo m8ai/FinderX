@@ -40,7 +40,12 @@ final class ProgressPanel {
     private var timer: Timer?
     private let start = Date()
     private var finished = false
+    private var closeObserver: NSObjectProtocol?
     private let showsBytes: Bool
+
+    /// Vorgänge, die gerade laufen oder warten. Nur auf dem Main-Thread benutzt.
+    private(set) static var running: [ProgressPanel] = []
+    var title: String { titleLabel.stringValue }
 
     init(title: String, progress: JobProgress, parent: NSWindow?, showsBytes: Bool = true) {
         self.progress = progress
@@ -87,6 +92,11 @@ final class ProgressPanel {
     }
 
     func start(after delay: TimeInterval = 0.4) {
+        Self.running.append(self)
+        if let parent {
+            closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: parent,
+                                                                   queue: nil) { [weak self] _ in self?.detach() }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [self] in
             guard !finished else { return }
             if let parent {
@@ -104,8 +114,24 @@ final class ProgressPanel {
         }
     }
 
+    /// Das Fenster dazu wird geschlossen: Der Fortschritt bleibt allein sichtbar.
+    private func detach() {
+        let shown = panel.isVisible
+        parent?.removeChildWindow(panel)
+        parent = nil
+        if shown { DispatchQueue.main.async { [self] in if !finished { panel.orderFront(nil) } } }
+    }
+
+    /// Ganz zum Schluss, nach Fehlermeldungen und Eintrag in den Rückgängig-Verlauf: Der Vorgang ist erledigt.
+    func done() {
+        Self.running.removeAll { $0 === self }
+        QuitGuard.jobEnded()
+    }
+
+    /// Blendet das Fortschrittsfenster aus.
     func finish() {
         finished = true
+        if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
         timer?.invalidate()
         timer = nil
         parent?.removeChildWindow(panel)

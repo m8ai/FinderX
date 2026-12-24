@@ -79,6 +79,7 @@ swift Resources/make-icon.swift Resources && iconutil -c icns Resources/AppIcon.
   Jeder Ordner merkt sich seine Ansicht; neue Ordner bekommen die zuletzt gewählte.
 - **Vorschaufenster** rechts (Alt+P) mit Dateiinhalt und Eckdaten.
 - **Kopieren/Verschieben** mit Fortschrittsfenster (Prozent, Restzeit, Abbrechen), auch „Kopieren nach …“ / „Verschieben nach …“.
+  Beim Beenden während eines laufenden Vorgangs fragt FinderX nach: fertigstellen, abbrechen oder nicht beenden.
 - **Rückgängig/Wiederholen** (Strg+Z / Strg+Y bzw. ⌘Z / ⇧⌘Z) für Umbenennen, Verschieben, Kopieren, Löschen, Neu, ZIP.
 - **ZIP:** Komprimieren und „Alle extrahieren“ im Kontextmenü.
 - **Papierkorb** im Navigationsbereich: Inhalt mit ursprünglichem Ort ansehen, Dateien zurücklegen, einzeln endgültig

@@ -271,6 +271,7 @@ enum FileOps {
             }
             DispatchQueue.main.async {
                 panel.finish()
+                defer { panel.done() }
                 if !errors.isEmpty { showError(summary(errors), window: window) }
                 if move {
                     FileUndo.registerMoves(moves, name: "Verschieben")
@@ -372,6 +373,7 @@ enum FileOps {
             }
             DispatchQueue.main.async {
                 panel.finish()
+                defer { panel.done() }
                 if !errors.isEmpty { showError(summary(errors), window: window) }
                 FileUndo.registerMoves(moves, name: "Löschen")
                 completion()
@@ -417,6 +419,7 @@ enum FileOps {
             }
             DispatchQueue.main.async {
                 panel.finish()
+                defer { panel.done() }
                 if !errors.isEmpty { showError(summary(errors), window: window) }
                 completion()
             }
@@ -506,6 +509,7 @@ enum FileOps {
             }
             DispatchQueue.main.async {
                 panel.finish()
+                defer { panel.done() }
                 if !errors.isEmpty { showError(summary(errors), window: window) }
                 FileUndo.registerMoves(moves, name: "Zurücklegen")
                 completion(done)
@@ -635,6 +639,7 @@ enum FileOps {
             if !ok { try? fm.removeItem(at: output) }
             DispatchQueue.main.async {
                 panel.finish()
+                defer { panel.done() }
                 if let message { showError(message, window: window) }
                 if ok { FileUndo.registerCreated([output], name: undoName) }
                 completion(ok ? output : nil)

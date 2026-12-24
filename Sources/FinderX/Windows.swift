@@ -17,6 +17,8 @@ final class WindowManager {
     }
     private var closedTabs: [ClosedTab] = []
 
+    var hasOpenWindow: Bool { controllers.contains { !$0.isClosing } }
+
     var canReopenTab: Bool { !closedTabs.isEmpty }
 
     func rememberClosed(_ wc: BrowserWindowController) {

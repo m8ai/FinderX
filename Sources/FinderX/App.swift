@@ -40,12 +40,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         WindowManager.shared.saveSession()
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        QuitGuard.shouldTerminate()
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { WindowManager.shared.newWindow(url: nil) }
+        // Ein Fortschrittsfenster allein zählt nicht.
+        if !flag || !WindowManager.shared.hasOpenWindow { WindowManager.shared.newWindow(url: nil) }
         return true
     }
 
