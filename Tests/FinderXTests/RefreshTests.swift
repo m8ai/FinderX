@@ -207,8 +207,11 @@ final class RefreshTests: XCTestCase {
             seenDuring = max(seenDuring, b.fileList.items.count)
         }
         XCTAssertGreaterThan(seenDuring, 5)
-        waitFor { b.fileList.items.count == n + 1 }
-        XCTAssertEqual(b.fileList.items.count, n + 1)
+        // Lange Frist: Auf den Rechnern von GitHub stockt alles manchmal für Sekunden, etwa wenn ein anderer Test
+        // ein Laufwerk anschließt. Eine verlorene Aktualisierung fällt trotzdem auf, sie käme auch später nicht.
+        let waited = Date()
+        waitFor(30) { b.fileList.items.count == n + 1 }
+        XCTAssertEqual(b.fileList.items.count, n + 1, "nach \(Int(Date().timeIntervalSince(waited))) s, während der Änderungen \(seenDuring)")
     }
 
     // MARK: Spalten
