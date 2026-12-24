@@ -6,6 +6,21 @@ Schlanker Dateimanager für macOS im Stil des Windows-11-Explorers (Swift/AppKit
 
 ## Installation
 
+### Mit Homebrew
+
+```bash
+brew tap m8ai/finderx https://github.com/m8ai/FinderX
+brew install --cask m8ai/finderx/finderx
+```
+
+Liegt FinderX schon unter „Programme“, FinderX beenden und beim Installieren `--force` ergänzen; Einstellungen und Tabs bleiben erhalten.
+Aktualisieren mit `brew upgrade --cask finderx`, danach FinderX neu starten. Entfernen mit `brew uninstall --cask finderx`,
+mit `--zap` auch die Einstellungen.
+
+Beim ersten Start meldet macOS, dass die App nicht überprüft werden kann, siehe Schritt 3 unten.
+
+### Mit der DMG
+
 1. Die neueste `FinderX-x.y.dmg` unter [Releases](https://github.com/m8ai/FinderX/releases) herunterladen.
 2. DMG öffnen und **FinderX** auf **Programme** ziehen.
 3. Beim ersten Start meldet macOS, dass die App nicht überprüft werden kann (sie ist nicht von Apple notariell beglaubigt).
@@ -15,7 +30,7 @@ Schlanker Dateimanager für macOS im Stil des Windows-11-Explorers (Swift/AppKit
    xattr -dr com.apple.quarantine /Applications/FinderX.app
    ```
 
-Voraussetzung: macOS 14 oder neuer.
+Voraussetzung: Mac mit Apple-Chip und macOS 14 oder neuer.
 
 ## Bauen
 
@@ -49,7 +64,8 @@ Ein neues Release: Version in `Resources/Info.plist` erhöhen, committen, pushen
 ./release.sh hinweise.md
 ```
 
-Die DMG dafür wird lokal gebaut, weil nur dort das Signaturzertifikat liegt.
+Die DMG dafür wird lokal gebaut, weil nur dort das Signaturzertifikat liegt. Das Skript bringt auch das
+Homebrew-Cask (`Casks/finderx.rb`) auf die neue Version.
 
 Das App-Icon wird von `Resources/make-icon.swift` gezeichnet. Nach Änderungen neu erzeugen:
 

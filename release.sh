@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Veröffentlicht die Version aus Resources/Info.plist als GitHub-Release mit hier signierter DMG.
 # Ablauf: Version erhöhen, committen, pushen, Tests auf GitHub abwarten, dann ./release.sh <Hinweise.md>
+# Zum Schluss wird das Homebrew-Cask (Casks/finderx.rb) auf die neue Version gebracht und gepusht.
 # Die DMG entsteht auf diesem Mac, weil nur hier das Zertifikat "FinderX Dev" liegt: Mit gleichbleibender
 # Signatur merkt sich macOS erteilte Ordnerzugriffe auch nach einem Update.
 set -euo pipefail
@@ -26,3 +27,10 @@ COMMIT=$(git rev-parse HEAD)
 git tag -a "$TAG" -m "FinderX $VERSION"
 git push origin "$TAG"
 gh release create "$TAG" "build/FinderX-$VERSION.dmg" --verify-tag --title "FinderX $VERSION" --notes-file "$NOTES"
+
+# Homebrew: Version und Prüfsumme im Cask nachziehen, sonst installiert brew weiter die alte Version.
+SHA=$(shasum -a 256 "build/FinderX-$VERSION.dmg" | cut -d' ' -f1)
+sed -i '' -E -e "s/^  version \".*\"/  version \"$VERSION\"/" -e "s/^  sha256 \".*\"/  sha256 \"$SHA\"/" Casks/finderx.rb
+[[ "$(<Casks/finderx.rb)" == *"version \"$VERSION\""*"sha256 \"$SHA\""* ]] || fail "Casks/finderx.rb wurde nicht aktualisiert (Release ist veröffentlicht)"
+git commit -m "Homebrew: Cask auf $VERSION" Casks/finderx.rb
+git push origin HEAD:main

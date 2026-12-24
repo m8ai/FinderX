@@ -5,6 +5,7 @@ name: Build
 on:
   push:
     branches: [main]
+    paths-ignore: ['Casks/**'] # nur Version und Prüfsumme für Homebrew
   pull_request:
   workflow_dispatch:
 
