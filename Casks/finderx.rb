@@ -1,6 +1,6 @@
 cask "finderx" do
-  version "0.6.2"
-  sha256 "8474c3720f7c202b3f68f9f90e429d66dc5f6eada2e5c49b3ad594fb935f2b03"
+  version "0.7"
+  sha256 "2b5da3f2345f675c42ebca2fc67e72f307822119ba191c29de5ecbe68f363254"
 
   url "https://github.com/m8ai/FinderX/releases/download/v#{version}/FinderX-#{version}.dmg"
   name "FinderX"
