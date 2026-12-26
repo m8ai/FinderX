@@ -103,7 +103,7 @@ private extension NSWindow {
 }
 
 /// Ein Fenster = ein Tab. macOS fasst die Fenster über `tabbingIdentifier` zu Tabs zusammen.
-final class BrowserWindowController: NSWindowController, NSWindowDelegate {
+final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate {
     let browser: BrowserViewController
     private(set) var isClosing = false
 
@@ -111,7 +111,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         browser = BrowserViewController(initialURL: url)
         let window = BrowserWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1100, height: 680),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false)
         window.minSize = NSSize(width: 640, height: 380)
         window.tabbingMode = .preferred
@@ -120,6 +120,18 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         window.setContentSize(NSSize(width: 1100, height: 680))
         super.init(window: window)
         window.delegate = self
+        // Die Leiste im Fensterkopf trägt nur den Knopf für die Seitenleiste. Mit ihr reicht die Seitenleiste
+        // bis zum oberen Rand, und die Fensterknöpfe liegen darin.
+        let toolbar = NSToolbar(identifier: "FinderXToolbar")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        toolbar.allowsUserCustomization = false
+        window.toolbar = toolbar
+        window.toolbarStyle = .unified
+        Backdrop.apply(to: window)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(displayOptionsChanged(_:)),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         window.acceptFileDrops()
         browser.titleDidChange = { [weak window] title, url in
             window?.title = title
@@ -131,6 +143,22 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func displayOptionsChanged(_ note: Notification) {
+        if let window { Backdrop.apply(to: window) }
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.toggleSidebar, .sidebarTrackingSeparator]
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+
+    /// Beide Elemente liefert macOS selbst. Ohne diese Methode bleibt die Leiste aber leer.
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? { nil }
 
     /// Wie unter Windows 11: Die Tab-Leiste ist immer sichtbar, auch bei nur einem Tab.
     func ensureTabBarVisible() {

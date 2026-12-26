@@ -85,7 +85,7 @@ enum MainMenu {
         view.addItem(item("Ausgeblendete Elemente", #selector(BrowserViewController.toggleHidden(_:)), ".", [.command, .shift]))
         view.addItem(item("Dateiendungen", #selector(BrowserViewController.toggleExtensions(_:))))
         view.addItem(item("Ordnergrößen berechnen", #selector(BrowserViewController.toggleFolderSizes(_:))))
-        view.addItem(item("Navigationsbereich", #selector(BrowserViewController.toggleSidebar(_:)), "s", [.command, .option]))
+        view.addItem(item("Seitenleiste", #selector(BrowserViewController.toggleSidebar(_:)), "s", [.command, .option]))
         view.addItem(item("Vorschaufenster", #selector(BrowserViewController.togglePreviewPane(_:)), "p", [.command, .option]))
         view.addItem(.separator())
         view.addItem(item("Vorschau (Quick Look)", #selector(BrowserViewController.quickLook(_:)), "y"))

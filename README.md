@@ -82,13 +82,15 @@ swift Resources/make-icon.swift Resources && iconutil -c icns Resources/AppIcon.
   Beim Beenden während eines laufenden Vorgangs fragt FinderX nach: fertigstellen, abbrechen oder nicht beenden.
 - **Rückgängig/Wiederholen** (Strg+Z / Strg+Y bzw. ⌘Z / ⇧⌘Z) für Umbenennen, Verschieben, Kopieren, Löschen, Neu, ZIP.
 - **ZIP:** Komprimieren und „Alle extrahieren“ im Kontextmenü.
-- **Papierkorb** im Navigationsbereich: Inhalt mit ursprünglichem Ort ansehen, Dateien zurücklegen, einzeln endgültig
+- **Seitenleiste** im Stil des Finders über die volle Fensterhöhe, mit den Abschnitten Favoriten, Angeheftet und
+  Dieser Mac. Der Knopf neben den Fensterknöpfen (oder ⌥⌘S) blendet sie ein und aus.
+- **Papierkorb** in der Seitenleiste: Inhalt mit ursprünglichem Ort ansehen, Dateien zurücklegen, einzeln endgültig
   löschen oder alles leeren. macOS verlangt dafür „Festplattenvollzugriff“ (Einstellungen, ⌘,).
 - **Gruppieren** nach Typ, Änderungsdatum oder Größe (Sortieren › Gruppieren nach), pro Ordner gespeichert.
   Ein Klick auf die Überschrift markiert die Gruppe.
 - **Namenskonflikte:** Der Dialog zeigt beide Dateien mit Vorschau, Datum und Größe und sagt, welche neuer ist.
 - **Tabs** durch Ziehen umsortieren, geschlossene Tabs samt Verlauf wieder öffnen.
-- **Laufwerke** im Navigationsbereich mit freiem Speicher und Auswerfen-Knopf.
+- **Laufwerke** in der Seitenleiste mit freiem Speicher und Auswerfen-Knopf.
 - **Sitzung:** Fenster, Tabs und Ordner sind nach einem Neustart wieder da.
 - **Suche:** Tippen filtert den Ordner. Enter durchsucht alle Unterordner nach Namen und, über Spotlight, nach Dateiinhalten.
 - **Dateien auf Tabs ziehen:** Ablegen legt sie in den Ordner des Tabs, kurzes Verweilen wechselt zu ihm.

@@ -51,6 +51,27 @@ class HoverButton: NSButton {
 final class RibbonButton: HoverButton {
     private let iconView = NSImageView()
     private let label = NSTextField(labelWithString: "")
+    private var width: NSLayoutConstraint!
+
+    /// Wie viel Platz die Knöpfe bekommen, je nach Breite des Menübands.
+    enum Density { case regular, tight, iconOnly }
+
+    func width(_ density: Density) -> CGFloat {
+        let text = ceil(label.fittingSize.width)
+        switch density {
+        case .regular: return max(58, text + 14)
+        case .tight: return max(32, text + 6)
+        case .iconOnly: return 32
+        }
+    }
+
+    private(set) var density = Density.regular
+
+    func apply(_ density: Density) {
+        self.density = density
+        label.isHidden = density == .iconOnly
+        width.constant = width(density)
+    }
 
     init(title: String, symbol: String) {
         super.init(frame: .zero)
@@ -72,13 +93,14 @@ final class RibbonButton: HoverButton {
         column.translatesAutoresizingMaskIntoConstraints = false
         iconView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(column)
-        let width = max(58, ceil(label.fittingSize.width) + 14)
+        width = widthAnchor.constraint(equalToConstant: 58)
         NSLayoutConstraint.activate([
             iconView.heightAnchor.constraint(equalToConstant: 20),
             column.centerXAnchor.constraint(equalTo: centerXAnchor),
             column.centerYAnchor.constraint(equalTo: centerYAnchor),
-            widthAnchor.constraint(equalToConstant: width),
+            width,
         ])
+        apply(.regular)
         updateColors()
     }
 
@@ -112,12 +134,12 @@ final class CommandBar: NSView {
     /// Nur im Papierkorb bzw. nur außerhalb sichtbar.
     private var trashViews: [NSView] = []
     private var normalViews: [NSView] = []
+    private let stack = NSStackView()
 
     init(browser: BrowserViewController) {
         self.browser = browser
         super.init(frame: .zero)
 
-        let stack = NSStackView()
         stack.orientation = .horizontal
         stack.spacing = 2
         stack.alignment = .centerY
@@ -126,7 +148,6 @@ final class CommandBar: NSView {
         addSubview(stack)
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 3),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
         ])
@@ -169,6 +190,27 @@ final class CommandBar: NSView {
         selectionButtons.forEach { $0.isEnabled = selectionCount > 0 }
         singleSelectionButtons.forEach { $0.isEnabled = selectionCount == 1 }
         pasteButton.isEnabled = canPaste
+    }
+
+    /// Wird es schmal, rücken die Knöpfe zusammen und verlieren dann von rechts nach links die Beschriftung.
+    /// Ohne das würde das Menüband dem Fenster eine Mindestbreite aufzwingen.
+    override func layout() {
+        let visible = stack.arrangedSubviews.filter { !$0.isHidden }
+        let buttons = visible.compactMap { $0 as? RibbonButton }
+        let rest = CGFloat(visible.count - buttons.count) * 9 + CGFloat(visible.count - 1) * stack.spacing
+            + stack.edgeInsets.left + stack.edgeInsets.right
+        func total(_ densities: [RibbonButton.Density]) -> CGFloat {
+            rest + zip(buttons, densities).reduce(0) { $0 + $1.0.width($1.1) }
+        }
+        var densities = buttons.map { _ in RibbonButton.Density.regular }
+        if total(densities) > bounds.width { densities = buttons.map { _ in .tight } }
+        var next = buttons.count
+        while next > 0, total(densities) > bounds.width {
+            next -= 1
+            densities[next] = .iconOnly
+        }
+        for (button, density) in zip(buttons, densities) where button.density != density { button.apply(density) }
+        super.layout()
     }
 
     // MARK: Bausteine
@@ -245,7 +287,7 @@ final class CommandBar: NSView {
                            state: browser?.fileList.mode == mode, object: mode.rawValue))
         }
         m.addItem(.separator())
-        m.addItem(item("Navigationsbereich", "sidebar.left", #selector(BrowserViewController.toggleSidebar(_:)),
+        m.addItem(item("Seitenleiste", "sidebar.left", #selector(BrowserViewController.toggleSidebar(_:)),
                        state: Preferences.showSidebar))
         m.addItem(item("Vorschaufenster (Alt+P)", "sidebar.right", #selector(BrowserViewController.togglePreviewPane(_:)),
                        state: Preferences.showPreviewPane))
@@ -274,7 +316,7 @@ final class CommandBar: NSView {
         m.addItem(.separator())
         m.addItem(item("Als Pfad kopieren", "link", #selector(BrowserViewController.copyPath(_:))))
         m.addItem(item("Im Finder zeigen", "macwindow", #selector(BrowserViewController.revealInFinder(_:))))
-        m.addItem(item("An Schnellzugriff anheften", "pin", #selector(BrowserViewController.pinToQuickAccess(_:))))
+        m.addItem(item("An Seitenleiste anheften", "pin", #selector(BrowserViewController.pinToQuickAccess(_:))))
         m.addItem(.separator())
         m.addItem(item("Endgültig löschen …", "trash.slash", #selector(BrowserViewController.deletePermanently(_:))))
         m.addItem(.separator())

@@ -271,6 +271,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         table.allowsColumnReordering = true
         table.allowsEmptySelection = true
         table.usesAlternatingRowBackgroundColors = false
+        table.backgroundColor = Backdrop.listColor
         table.columnAutoresizingStyle = .noColumnAutoresizing
         table.dataSource = self
         table.delegate = self
@@ -293,6 +294,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             forName: Preferences.columnsDidChange, object: nil, queue: .main) { [weak self] _ in self?.applyColumns() }
 
         scroll.documentView = table
+        scroll.drawsBackground = false
 
         // Symbolansicht
         flowLayout.minimumInteritemSpacing = 4
@@ -302,7 +304,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         collection.isSelectable = true
         collection.allowsMultipleSelection = true
         collection.allowsEmptySelection = true
-        collection.backgroundColors = [.controlBackgroundColor]
+        collection.backgroundColors = [Backdrop.listColor]
         collection.dataSource = self
         collection.delegate = self
         collection.controller = self
@@ -315,6 +317,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         collection.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
         collection.menu = menu
         collectionScroll.documentView = collection
+        collectionScroll.drawsBackground = false
         collectionScroll.hasVerticalScroller = true
         collectionScroll.autohidesScrollers = true
         collectionScroll.borderType = .noBorder
@@ -946,7 +949,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             add("Als Pfad kopieren", #selector(BrowserViewController.copyPath(_:)), "link")
             if sel.count == 1, sel[0].isFolder {
                 add("Im Terminal öffnen", #selector(BrowserViewController.openInTerminal(_:)), "terminal")
-                add("An Schnellzugriff anheften", #selector(BrowserViewController.pinToQuickAccess(_:)), "pin")
+                add("An Seitenleiste anheften", #selector(BrowserViewController.pinToQuickAccess(_:)), "pin")
             }
             if isSearchResults {
                 add("Dateipfad öffnen", #selector(BrowserViewController.openContainingFolder(_:)), "folder")

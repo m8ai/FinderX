@@ -1,8 +1,8 @@
 import AppKit
 import Quartz
 
-/// Ein Tab: Navigationszeile, Menüband, Ordnerbaum, Dateiliste, Statusleiste.
-final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSearchFieldDelegate, NSSplitViewDelegate {
+/// Ein Tab: links die Seitenleiste über die volle Fensterhöhe, rechts Navigationszeile, Menüband, Dateiliste, Statusleiste.
+final class BrowserViewController: NSSplitViewController, NSMenuItemValidation, NSSearchFieldDelegate {
     private(set) var currentURL: URL
     private var backStack: [URL] = []
     private var forwardStack: [URL] = []
@@ -16,11 +16,13 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
 
     private let addressBar = AddressBar()
     private lazy var commandBar = CommandBar(browser: self)
-    private let sidebar = SidebarController()
+    let sidebar = SidebarController()
+    private(set) lazy var sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
     let fileList = FileListController()
     private let statusBar = StatusBar()
     private let searchField = NSSearchField()
-    private let splitView = NSSplitView()
+    /// Dateiliste und Vorschaufenster
+    private let contentSplit = ContentSplitView()
     private let previewPane = PreviewPane()
     /// Ordner, der gerade geladen wird (für schnelle Folgenavigation).
     private var pendingURL: URL?
@@ -53,6 +55,24 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
     // MARK: Aufbau
 
     override func loadView() {
+        super.loadView()
+        splitView.dividerStyle = .thin
+        sidebar.browser = self
+        fileList.browser = self
+        sidebarItem.minimumThickness = 170
+        sidebarItem.maximumThickness = 500
+        sidebarItem.isCollapsed = !Preferences.showSidebar
+        addSplitViewItem(sidebarItem)
+        let content = NSViewController()
+        content.view = contentView()
+        content.addChild(fileList)
+        let contentItem = NSSplitViewItem(viewController: content)
+        contentItem.minimumThickness = 360
+        addSplitViewItem(contentItem)
+        view.frame.size = NSSize(width: 1100, height: 680)
+    }
+
+    private func contentView() -> NSView {
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 1100, height: 680))
 
         backButton = navButton("arrow.left", "Zurück (Alt+←)", #selector(goBack(_:)))
@@ -69,7 +89,15 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         searchField.action = #selector(searchFieldAction(_:))
         searchField.sendsWholeSearchString = true // Aktion nur bei Enter/Löschen
         searchField.translatesAutoresizingMaskIntoConstraints = false
-        searchField.widthAnchor.constraint(equalToConstant: 240).isActive = true
+        // Wird es eng, gibt zuerst das Suchfeld nach, damit der Pfad lesbar bleibt.
+        let searchWidth = searchField.widthAnchor.constraint(equalToConstant: 240)
+        searchWidth.priority = .init(400)
+        searchField.setContentCompressionResistancePriority(.init(300), for: .horizontal)
+        NSLayoutConstraint.activate([
+            searchWidth,
+            searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 110),
+            addressBar.widthAnchor.constraint(greaterThanOrEqualToConstant: 180),
+        ])
         searchField.controlSize = .large
 
         let navRow = NSStackView(views: [backButton, forwardButton, upButton, refreshButton, addressBar, searchField])
@@ -82,28 +110,18 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         let topSeparator = separator()
         let bottomSeparator = separator()
 
-        splitView.isVertical = true
-        splitView.dividerStyle = .thin
-        splitView.delegate = self
-        addChild(sidebar)
-        addChild(fileList)
-        sidebar.browser = self
-        fileList.browser = self
-        splitView.addArrangedSubview(sidebar.view)
-        splitView.addArrangedSubview(fileList.view)
-        splitView.addArrangedSubview(previewPane)
-        splitView.setHoldingPriority(.init(260), forSubviewAt: 0)
-        splitView.setHoldingPriority(.init(250), forSubviewAt: 1)
-        splitView.setHoldingPriority(.init(255), forSubviewAt: 2)
-        sidebar.view.isHidden = !Preferences.showSidebar
+        contentSplit.addArrangedSubview(fileList.view)
+        contentSplit.addArrangedSubview(previewPane)
+        contentSplit.setHoldingPriority(.init(250), forSubviewAt: 0)
+        contentSplit.setHoldingPriority(.init(255), forSubviewAt: 1)
         previewPane.isHidden = !Preferences.showPreviewPane
 
-        for v in [navRow, commandBar, topSeparator, splitView, bottomSeparator, statusBar] as [NSView] {
+        for v in [navRow, commandBar, topSeparator, contentSplit, bottomSeparator, statusBar] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
         NSLayoutConstraint.activate([
-            navRow.topAnchor.constraint(equalTo: root.topAnchor),
+            navRow.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor),
             navRow.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             navRow.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             commandBar.topAnchor.constraint(equalTo: navRow.bottomAnchor),
@@ -112,10 +130,10 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
             topSeparator.topAnchor.constraint(equalTo: commandBar.bottomAnchor),
             topSeparator.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             topSeparator.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            splitView.topAnchor.constraint(equalTo: topSeparator.bottomAnchor),
-            splitView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            splitView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            bottomSeparator.topAnchor.constraint(equalTo: splitView.bottomAnchor),
+            contentSplit.topAnchor.constraint(equalTo: topSeparator.bottomAnchor),
+            contentSplit.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            contentSplit.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            bottomSeparator.topAnchor.constraint(equalTo: contentSplit.bottomAnchor),
             bottomSeparator.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             bottomSeparator.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             statusBar.topAnchor.constraint(equalTo: bottomSeparator.bottomAnchor),
@@ -123,7 +141,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
             statusBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             statusBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
-        view = root
+        return root
     }
 
     override func viewDidLoad() {
@@ -154,9 +172,8 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         guard !didInitialLayout else { return }
         didInitialLayout = true
         // Standardbreite des Navigationsbereichs, sofern der Nutzer sie nicht selbst gezogen hat.
-        let width = UserDefaults.standard.double(forKey: "sidebarWidth")
         DispatchQueue.main.async { [weak self] in
-            self?.splitView.setPosition(width >= 140 ? width : 230, ofDividerAt: 0)
+            self?.positionSidebarDivider()
             self?.positionPreviewDivider()
         }
         fileList.focus()
@@ -196,28 +213,25 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
         return b
     }
 
-    func splitViewDidResizeSubviews(_ notification: Notification) {
-        guard didInitialLayout, NSApp.currentEvent?.type == .leftMouseDragged else { return }
-        if !sidebar.view.isHidden {
-            UserDefaults.standard.set(Double(sidebar.view.frame.width), forKey: "sidebarWidth")
-        }
-        if !previewPane.isHidden {
-            UserDefaults.standard.set(Double(previewPane.frame.width), forKey: "previewWidth")
-        }
+    override func splitViewDidResizeSubviews(_ notification: Notification) {
+        super.splitViewDidResizeSubviews(notification)
+        guard didInitialLayout, !sidebarItem.isCollapsed, NSApp.currentEvent?.type == .leftMouseDragged else { return }
+        UserDefaults.standard.set(Double(sidebar.view.frame.width), forKey: "sidebarWidth")
     }
 
-    func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposed: CGFloat, ofSubviewAt index: Int) -> CGFloat {
-        index == 0 ? 140 : max(splitView.bounds.width - 700, sidebar.view.isHidden ? 300 : sidebar.view.frame.maxX + 300)
-    }
+    /// Ausgeblendet wird nur über Knopf, Menü oder Tastenkürzel, nicht durch Ziehen: So ist es in allen Tabs gleich.
+    override func splitView(_ splitView: NSSplitView, canCollapseSubview subview: NSView) -> Bool { false }
 
-    func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposed: CGFloat, ofSubviewAt index: Int) -> CGFloat {
-        index == 0 ? min(500, splitView.bounds.width - 300) : splitView.bounds.width - 200
+    private func positionSidebarDivider() {
+        guard !sidebarItem.isCollapsed else { return }
+        let width = UserDefaults.standard.double(forKey: "sidebarWidth")
+        splitView.setPosition(width >= sidebarItem.minimumThickness ? width : 230, ofDividerAt: 0)
     }
 
     private func positionPreviewDivider() {
         guard !previewPane.isHidden else { return }
         let width = UserDefaults.standard.double(forKey: "previewWidth")
-        splitView.setPosition(splitView.bounds.width - (width >= 200 ? width : 320), ofDividerAt: 1)
+        contentSplit.setPosition(contentSplit.bounds.width - (width >= 200 ? width : 320), ofDividerAt: 0)
     }
 
     // MARK: Navigation
@@ -416,17 +430,13 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
     }
 
     private func preferencesChanged() {
-        if sidebar.view.isHidden == Preferences.showSidebar {
-            sidebar.view.isHidden = !Preferences.showSidebar
-            splitView.adjustSubviews()
-            if Preferences.showSidebar {
-                let width = UserDefaults.standard.double(forKey: "sidebarWidth")
-                splitView.setPosition(width >= 140 ? width : 230, ofDividerAt: 0)
-            }
+        if sidebarItem.isCollapsed == Preferences.showSidebar {
+            sidebarItem.isCollapsed = !Preferences.showSidebar
+            positionSidebarDivider()
         }
         if previewPane.isHidden == Preferences.showPreviewPane {
             previewPane.isHidden = !Preferences.showPreviewPane
-            splitView.adjustSubviews()
+            contentSplit.adjustSubviews()
             positionPreviewDivider()
             if Preferences.showPreviewPane { previewPane.show(fileList.selectedItems) } else { previewPane.clear() }
         }
@@ -839,7 +849,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
     }
     @objc func toggleExtensions(_ sender: Any?) { Preferences.showExtensions.toggle() }
     @objc func toggleFolderSizes(_ sender: Any?) { Preferences.computeFolderSizes.toggle() }
-    @objc func toggleSidebar(_ sender: Any?) { Preferences.showSidebar.toggle() }
+    @objc override func toggleSidebar(_ sender: Any?) { Preferences.showSidebar.toggle() }
 
     @objc func quickLook(_ sender: Any?) { fileList.toggleQuickLook() }
 
@@ -884,6 +894,11 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
     @objc func sortDescending(_ sender: Any?) { fileList.setSort(fileList.sortKey, ascending: false) }
 
     // MARK: Menü-Validierung
+
+    /// Betrifft den Knopf neben den Fensterknöpfen; Menüeinträge prüft `validateMenuItem`.
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        item.action == #selector(toggleSidebar(_:)) || super.validateUserInterfaceItem(item)
+    }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let count = fileList.selectedItems.count
@@ -938,6 +953,47 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSSea
             return !Preferences.pinnedFolders.contains(targetsForFolderAction)
         default:
             return true
+        }
+    }
+}
+
+/// Dateiliste links, Vorschaufenster rechts.
+private final class ContentSplitView: NSSplitView {
+    private let limits = Limits()
+    /// Nur eigenes Ziehen am Trenner merken, nicht das Ändern der Fenstergröße oder der Seitenleiste.
+    fileprivate var isDraggingDivider = false
+
+    init() {
+        super.init(frame: .zero)
+        isVertical = true
+        dividerStyle = .thin
+        delegate = limits
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func mouseDown(with event: NSEvent) {
+        isDraggingDivider = true
+        super.mouseDown(with: event)
+        isDraggingDivider = false
+    }
+
+    /// Eigenes Objekt: NSSplitView fragt seinen Delegate nach `toggleSidebar:`. Wäre es selbst der Delegate,
+    /// liefe das endlos im Kreis.
+    private final class Limits: NSObject, NSSplitViewDelegate {
+        func splitViewDidResizeSubviews(_ notification: Notification) {
+            guard let split = notification.object as? ContentSplitView, split.isDraggingDivider,
+                  let preview = split.arrangedSubviews.last, !preview.isHidden else { return }
+            UserDefaults.standard.set(Double(preview.frame.width), forKey: "previewWidth")
+        }
+
+        func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposed: CGFloat, ofSubviewAt index: Int) -> CGFloat {
+            max(splitView.bounds.width - 700, 300)
+        }
+
+        func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposed: CGFloat, ofSubviewAt index: Int) -> CGFloat {
+            splitView.bounds.width - 200
         }
     }
 }

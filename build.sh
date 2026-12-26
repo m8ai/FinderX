@@ -20,6 +20,9 @@ if LC_ALL=C grep -qaF "$HOME" "$APP/Contents/MacOS/FinderX"; then
   echo "Abbruch: Die App enthält noch Pfade aus $HOME" >&2
   exit 1
 fi
+# SwiftPM trägt als SDK nur die Mindestversion ein. macOS zeichnet Fensterknöpfe und Seitenleiste dann im alten Stil.
+xcrun vtool -set-build-version macos 14.0 "$(xcrun --show-sdk-version)" -replace \
+  -output "$APP/Contents/MacOS/FinderX" "$APP/Contents/MacOS/FinderX"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 [[ -f Resources/AppIcon.icns ]] && cp Resources/AppIcon.icns "$APP/Contents/Resources/"
 

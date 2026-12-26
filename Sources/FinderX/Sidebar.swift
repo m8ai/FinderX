@@ -7,21 +7,24 @@ final class SidebarNode {
     let isHeader: Bool
     let expandable: Bool
     let isPinned: Bool
+    /// Eigener Startpunkt für den Pfad darunter, weil der Baum unter "Dieser Mac" ihn nicht unbedingt zeigt.
+    let isAnchor: Bool
     var isVolume = false
     private var loadedChildren: [SidebarNode]?
     private let fixedChildren: (() -> [SidebarNode])?
 
     init(header: String, children: @escaping () -> [SidebarNode]) {
-        title = header; url = nil; isHeader = true; expandable = true; isPinned = false
+        title = header; url = nil; isHeader = true; expandable = true; isPinned = false; isAnchor = false
         fixedChildren = children
     }
 
-    init(url: URL, title: String? = nil, expandable: Bool, pinned: Bool = false) {
+    init(url: URL, title: String? = nil, expandable: Bool, pinned: Bool = false, anchor: Bool = false) {
         self.url = url
         self.title = title ?? Format.displayName(url)
         isHeader = false
         self.expandable = expandable
         isPinned = pinned
+        isAnchor = pinned || anchor
         fixedChildren = nil
     }
 
@@ -66,28 +69,33 @@ final class SidebarNode {
         .map(\.url)
     }
 
-    var icon: NSImage? {
-        guard let url else { return nil }
+    static let iCloudDrive = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs")
+
+    /// Einfarbiges Symbol wie in der Seitenleiste des Finders.
+    var symbol: String {
+        guard let url else { return "folder" }
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let symbol: String?
+        if isVolume { return url.path == "/" ? "internaldrive" : "externaldrive" }
         switch url.path {
-        case home.path: symbol = "house"
-        case home.appendingPathComponent("Desktop").path: symbol = "menubar.dock.rectangle"
-        case home.appendingPathComponent("Documents").path: symbol = "doc"
-        case home.appendingPathComponent("Downloads").path: symbol = "arrow.down.circle"
-        case home.appendingPathComponent("Pictures").path: symbol = "photo"
-        case home.appendingPathComponent("Music").path: symbol = "music.note"
-        case home.appendingPathComponent("Movies").path: symbol = "film"
-        case "/Applications": symbol = "square.grid.3x3"
-        case Trash.home.path: symbol = "trash"
-        default: symbol = nil
+        case home.path: return "house"
+        case home.appendingPathComponent("Desktop").path: return "menubar.dock.rectangle"
+        case home.appendingPathComponent("Documents").path: return "doc"
+        case home.appendingPathComponent("Downloads").path: return "arrow.down.circle"
+        case home.appendingPathComponent("Pictures").path: return "photo"
+        case home.appendingPathComponent("Music").path: return "music.note"
+        case home.appendingPathComponent("Movies").path: return "film"
+        case "/Applications": return "square.grid.2x2"
+        case Trash.home.path: return "trash"
+        case Self.iCloudDrive.path: return "icloud"
+        default: return "folder"
         }
-        if let symbol, let img = NSImage(systemSymbolName: symbol, accessibilityDescription: title) { return img }
-        return IconCache.shared.icon(for: url)
     }
+
+    var icon: NSImage? { NSImage(systemSymbolName: symbol, accessibilityDescription: title) }
 }
 
-/// Navigationsbereich links: Schnellzugriff + Ordnerbaum.
+/// Navigationsbereich links: Favoriten, angeheftete Ordner und Ordnerbaum.
 final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate {
     weak var browser: BrowserViewController?
     let outline = SidebarOutlineView()
@@ -105,9 +113,8 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         outline.outlineTableColumn = col
         outline.headerView = nil
         outline.style = .sourceList
-        outline.rowSizeStyle = .default
+        outline.rowSizeStyle = .custom // feste Maße, siehe SidebarStyle
         outline.floatsGroupRows = false
-        outline.indentationPerLevel = 12
         outline.dataSource = self
         outline.delegate = self
         outline.target = self
@@ -121,18 +128,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         outline.menu = menu
 
         scroll.documentView = outline
-        let effect = NSVisualEffectView()
-        effect.material = .sidebar
-        effect.blendingMode = .behindWindow
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        effect.addSubview(scroll)
-        NSLayoutConstraint.activate([
-            scroll.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
-            scroll.topAnchor.constraint(equalTo: effect.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: effect.bottomAnchor),
-        ])
-        view = effect
+        view = scroll // Hintergrund und Abstand zu den Fensterknöpfen kommen vom NSSplitViewItem der Seitenleiste
         buildRoots()
         let wnc = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
@@ -151,20 +147,21 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
 
     func buildRoots() {
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let quick = SidebarNode(header: "Schnellzugriff") {
-            var nodes = [
+        let favorites = SidebarNode(header: "Favoriten") {
+            [
+                SidebarNode(url: home, expandable: false),
                 SidebarNode(url: home.appendingPathComponent("Desktop"), title: "Schreibtisch", expandable: false),
-                SidebarNode(url: home.appendingPathComponent("Downloads"), title: "Downloads", expandable: false),
                 SidebarNode(url: home.appendingPathComponent("Documents"), title: "Dokumente", expandable: false),
+                SidebarNode(url: home.appendingPathComponent("Downloads"), title: "Downloads", expandable: false),
+                SidebarNode(url: URL(fileURLWithPath: "/Applications"), title: "Programme", expandable: false),
+                SidebarNode(url: SidebarNode.iCloudDrive, title: "iCloud Drive", expandable: true, anchor: true),
                 SidebarNode(url: home.appendingPathComponent("Pictures"), title: "Bilder", expandable: false),
                 SidebarNode(url: home.appendingPathComponent("Music"), title: "Musik", expandable: false),
                 SidebarNode(url: home.appendingPathComponent("Movies"), title: "Filme", expandable: false),
-                SidebarNode(url: URL(fileURLWithPath: "/Applications"), title: "Programme", expandable: false),
             ].filter { FileManager.default.fileExists(atPath: $0.url!.path) }
-            nodes += Preferences.pinnedFolders.map { SidebarNode(url: $0, expandable: true, pinned: true) }
-            nodes.append(SidebarNode(url: Trash.home, title: "Papierkorb", expandable: false))
-            return nodes
+                + [SidebarNode(url: Trash.home, title: "Papierkorb", expandable: false)]
         }
+        let pinned = Preferences.pinnedFolders.map { SidebarNode(url: $0, expandable: true, pinned: true) }
         let mac = SidebarNode(header: "Dieser Mac") {
             var nodes = [SidebarNode(url: home, expandable: true)]
             let volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: [.volumeNameKey],
@@ -176,7 +173,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
             }
             return nodes
         }
-        roots = [quick, mac]
+        roots = [favorites] + (pinned.isEmpty ? [] : [SidebarNode(header: "Angeheftet") { pinned }]) + [mac]
         outline.reloadData()
         roots.forEach { outline.expandItem($0) }
     }
@@ -186,18 +183,18 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         let rows = (0..<outline.numberOfRows).compactMap { outline.item(atRow: $0) as? SidebarNode }
         let expanded = rows.filter { !$0.isHeader && outline.isItemExpanded($0) }.map(place)
         let selected = selectedNode.map(place)
-        let inPinned = isInPinned(selectedNode)
+        let inAnchor = isInAnchor(selectedNode)
         buildRoots()
         for p in expanded { if let node = node(at: p) { outline.expandItem(node) } }
         if let selected, let node = node(at: selected) { select(node) }
-        if let current = browser?.currentURL { reveal(current, preferPinned: inPinned) }
+        if let current = browser?.currentURL { reveal(current, preferAnchor: inAnchor) }
     }
 
     private var selectedNode: SidebarNode? {
         outline.selectedRow >= 0 ? outline.item(atRow: outline.selectedRow) as? SidebarNode : nil
     }
 
-    /// Stelle eines Knotens: Bereich und Pfade bis zu ihm. Derselbe Ordner kann im Schnellzugriff und im Baum stehen.
+    /// Stelle eines Knotens: Bereich und Pfade bis zu ihm. Derselbe Ordner kann oben und im Baum stehen.
     private func place(_ node: SidebarNode) -> [String] {
         var result: [String] = [], n: SidebarNode? = node
         while let x = n {
@@ -217,18 +214,18 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         return found
     }
 
-    private func isInPinned(_ node: SidebarNode?) -> Bool {
+    private func isInAnchor(_ node: SidebarNode?) -> Bool {
         var n = node
         while let x = n {
-            if x.isPinned { return true }
+            if x.isAnchor { return true }
             n = outline.parent(forItem: x) as? SidebarNode
         }
         return false
     }
 
     /// Markiert den aktuellen Ordner und klappt den Pfad dorthin auf (wie im Explorer).
-    /// `preferPinned`: unter einem angehefteten Ordner bleiben, auch wenn der Baum das Ziel ebenfalls zeigen kann.
-    func reveal(_ url: URL, preferPinned: Bool = false) {
+    /// `preferAnchor`: unter einem angehefteten Ordner (oder iCloud Drive) bleiben, auch wenn der Baum das Ziel ebenfalls zeigen kann.
+    func reveal(_ url: URL, preferAnchor: Bool = false) {
         let target = SidebarNode.path(url)
         let current = selectedNode
         suppressNavigation = true
@@ -236,16 +233,16 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
 
         // 1. Schon markiert, z. B. gerade angeklickt: nicht an eine andere Stelle springen
         if let current, current.path == target { select(current); return }
-        // 2. Genauer Treffer im Schnellzugriff
-        let quick = roots.first?.children ?? []
+        // 2. Genauer Treffer in den oberen Abschnitten
+        let quick = roots.dropLast().flatMap(\.children)
         if let hit = quick.first(where: { $0.path == target }) { select(hit); return }
         // 3. Unter einem angehefteten Ordner, wenn man von dort kommt oder der Baum nicht bis zum Ziel reicht.
         //    OneDrive und andere Cloud-Ordner liegen im ausgeblendeten Ordner "Library", den der Baum nicht zeigt.
-        let pinned = chain(to: target, from: quick.filter(\.isPinned))
-        if !pinned.isEmpty, preferPinned || isInPinned(current) { show(pinned); return }
+        let anchored = chain(to: target, from: quick.filter(\.isAnchor))
+        if !anchored.isEmpty, preferAnchor || isInAnchor(current) { show(anchored); return }
         // 4. Im Baum unter "Dieser Mac"
         let tree = chain(to: target, from: roots.last?.children ?? [])
-        show(tree.last?.path != target && !pinned.isEmpty ? pinned : tree)
+        show(tree.last?.path != target && !anchored.isEmpty ? anchored : tree)
     }
 
     /// Knoten vom passendsten Startordner so weit Richtung Ziel, wie der Baum reicht.
@@ -342,32 +339,29 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         }
         if node.isVolume, let url = node.url { return volumeCell(node, url: url) }
         let id = NSUserInterfaceItemIdentifier("FolderCell")
-        let cell = outlineView.makeView(withIdentifier: id, owner: self) as? NSTableCellView ?? {
-            let c = NSTableCellView()
+        let cell = outlineView.makeView(withIdentifier: id, owner: self) as? SidebarCellView ?? {
+            let c = SidebarCellView()
             c.identifier = id
             let img = NSImageView()
             let t = NSTextField(labelWithString: "")
-            t.lineBreakMode = .byTruncatingTail
-            [img, t].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; c.addSubview($0) }
+            SidebarStyle.arrange(img, t, in: c)
+            t.trailingAnchor.constraint(lessThanOrEqualTo: c.trailingAnchor).isActive = true
             c.imageView = img
-            c.textField = t
-            NSLayoutConstraint.activate([
-                img.leadingAnchor.constraint(equalTo: c.leadingAnchor, constant: 2),
-                img.centerYAnchor.constraint(equalTo: c.centerYAnchor),
-                img.widthAnchor.constraint(equalToConstant: 16),
-                img.heightAnchor.constraint(equalToConstant: 16),
-                t.leadingAnchor.constraint(equalTo: img.trailingAnchor, constant: 6),
-                t.trailingAnchor.constraint(lessThanOrEqualTo: c.trailingAnchor, constant: -2),
-                t.centerYAnchor.constraint(equalTo: c.centerYAnchor),
-            ])
+            c.name = t
             return c
         }()
-        cell.textField?.stringValue = node.title
+        cell.name?.stringValue = node.title
         cell.imageView?.image = node.icon
-        cell.imageView?.contentTintColor = .controlAccentColor
         cell.toolTip = node.url?.path
         return cell
     }
+
+    func outlineView(_ outlineView: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat {
+        guard (item as? SidebarNode)?.isHeader == true else { return SidebarStyle.rowHeight }
+        return SidebarStyle.headerHeight
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? { SidebarRowView() }
 
     // MARK: Drag & Drop auf Ordner im Baum
 
@@ -407,9 +401,9 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         menu.addItem(.separator())
         if Trash.isRoot(url) { add("Papierkorb leeren …", #selector(menuEmptyTrash(_:))); return }
         if node.isPinned {
-            add("Vom Schnellzugriff lösen", #selector(menuUnpin(_:)))
+            add("Von Seitenleiste lösen", #selector(menuUnpin(_:)))
         } else if !Preferences.pinnedFolders.contains(url) {
-            add("An Schnellzugriff anheften", #selector(menuPin(_:)))
+            add("An Seitenleiste anheften", #selector(menuPin(_:)))
         }
         add("Im Terminal öffnen", #selector(menuTerminal(_:)))
         add("Als Pfad kopieren", #selector(menuCopyPath(_:)))
@@ -445,11 +439,11 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
             return c
         }()
         let info = VolumeInfo(url)
-        cell.textField?.stringValue = node.title
+        cell.name?.stringValue = node.title
         cell.imageView?.image = node.icon
-        cell.free.stringValue = info.free.map { Format.size($0) + " frei" } ?? ""
+        cell.free.stringValue = info.free.map { Format.roundedSize($0) + " frei" } ?? ""
         cell.toolTip = info.summary
-        cell.eject.isHidden = !info.isEjectable
+        cell.setEjectable(info.isEjectable)
         cell.volumeURL = url
         return cell
     }
@@ -474,8 +468,68 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
     var isNavigationSuppressed: Bool { suppressNavigation }
 }
 
+enum SidebarStyle {
+    static let icon = NSColor.labelColor.withAlphaComponent(0.8)
+    static let selection = NSColor.labelColor.withAlphaComponent(0.16)
+    static let rowHeight: CGFloat = 32
+    static let headerHeight: CGFloat = 19
+    /// Abstand des Symbolfelds (20 pt breit) vom Rand der Seitenleiste
+    static let iconInset: CGFloat = 16.5
+    static let indentation: CGFloat = 14
+    static let symbol = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .regular)
+
+    /// Symbol und Name gleich angeordnet für Ordner und Laufwerke.
+    static func arrange(_ image: NSImageView, _ text: NSTextField, in cell: NSView) {
+        image.symbolConfiguration = symbol
+        image.imageScaling = .scaleNone
+        image.contentTintColor = icon
+        text.font = .systemFont(ofSize: 13)
+        text.lineBreakMode = .byTruncatingTail
+        for v in [image, text] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            image.leadingAnchor.constraint(equalTo: cell.leadingAnchor),
+            image.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            image.widthAnchor.constraint(equalToConstant: 20),
+            image.heightAnchor.constraint(equalToConstant: 20),
+            text.leadingAnchor.constraint(equalTo: image.trailingAnchor, constant: 6),
+            text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        ])
+    }
+}
+
+/// Die Markierung bleibt grau wie im Finder, auch wenn die Seitenleiste den Tastaturfokus hat.
+final class SidebarRowView: NSTableRowView {
+    override var isEmphasized: Bool { get { false } set {} }
+
+    override func drawSelection(in dirtyRect: NSRect) {
+        guard isSelected else { return }
+        SidebarStyle.selection.setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 10, dy: 0), xRadius: 9, yRadius: 9).fill()
+    }
+}
+
 final class SidebarOutlineView: NSOutlineView {
     weak var sidebar: SidebarController?
+
+    private func isFolder(_ row: Int) -> Bool { (item(atRow: row) as? SidebarNode)?.isHeader == false }
+
+    /// Alle Symbole stehen in einer Linie, der Pfeil zum Aufklappen sitzt deshalb am rechten Rand.
+    override func frameOfOutlineCell(atRow row: Int) -> NSRect {
+        let frame = super.frameOfOutlineCell(atRow: row)
+        guard isFolder(row), !frame.isEmpty else { return frame }
+        return NSRect(x: bounds.maxX - 14 - frame.width, y: frame.minY, width: frame.width, height: frame.height)
+    }
+
+    override func frameOfCell(atColumn column: Int, row: Int) -> NSRect {
+        let frame = super.frameOfCell(atColumn: column, row: row)
+        guard isFolder(row) else { return frame }
+        let x = SidebarStyle.iconInset + SidebarStyle.indentation * CGFloat(max(0, level(forRow: row) - 1))
+        let arrow: CGFloat = isExpandable(item(atRow: row)) ? 30 : 16
+        return NSRect(x: x, y: frame.minY, width: max(0, bounds.maxX - x - arrow), height: frame.height)
+    }
 
     override func otherMouseDown(with event: NSEvent) {
         let row = self.row(at: convert(event.locationInWindow, from: nil))
@@ -514,17 +568,34 @@ struct VolumeInfo {
     }
 }
 
-final class VolumeCellView: NSTableCellView {
+/// Der Name ist bewusst nicht als `textField` hinterlegt: AppKit würde ihn in der markierten Zeile fett setzen.
+class SidebarCellView: NSTableCellView {
+    var name: NSTextField?
+}
+
+final class VolumeCellView: SidebarCellView {
     let free = NSTextField(labelWithString: "")
     let eject = NSButton(image: NSImage(systemSymbolName: "eject", accessibilityDescription: "Auswerfen")!,
                          target: nil, action: nil)
     var volumeURL: URL?
+    private var ejectWidth: NSLayoutConstraint!
+
+    func setEjectable(_ ejectable: Bool) {
+        eject.isHidden = !ejectable
+        ejectWidth.constant = ejectable ? 16 : 0
+    }
+
+    /// Lieber gar keine Angabe als eine abgeschnittene Zahl. Vollständig steht sie im Tooltip.
+    override func layout() {
+        super.layout()
+        free.alphaValue = free.frame.width + 0.5 < free.intrinsicContentSize.width ? 0 : 1
+    }
 
     init() {
         super.init(frame: .zero)
         let img = NSImageView()
         let t = NSTextField(labelWithString: "")
-        t.lineBreakMode = .byTruncatingTail
+        SidebarStyle.arrange(img, t, in: self)
         // Der Name hat Vorrang; der freie Speicher wird bei schmalem Navigationsbereich zuerst gekürzt.
         t.setContentCompressionResistancePriority(.init(760), for: .horizontal)
         free.font = .systemFont(ofSize: 10)
@@ -536,25 +607,20 @@ final class VolumeCellView: NSTableCellView {
         eject.symbolConfiguration = .init(pointSize: 11, weight: .medium)
         eject.contentTintColor = .secondaryLabelColor
         eject.toolTip = "Auswerfen"
-        for v in [img, t, free, eject] as [NSView] {
+        for v in [free, eject] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
         imageView = img
-        textField = t
+        name = t
+        ejectWidth = eject.widthAnchor.constraint(equalToConstant: 16)
         NSLayoutConstraint.activate([
-            img.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
-            img.centerYAnchor.constraint(equalTo: centerYAnchor),
-            img.widthAnchor.constraint(equalToConstant: 16),
-            img.heightAnchor.constraint(equalToConstant: 16),
-            t.leadingAnchor.constraint(equalTo: img.trailingAnchor, constant: 6),
-            t.centerYAnchor.constraint(equalTo: centerYAnchor),
             free.leadingAnchor.constraint(greaterThanOrEqualTo: t.trailingAnchor, constant: 6),
             free.centerYAnchor.constraint(equalTo: centerYAnchor),
             eject.leadingAnchor.constraint(equalTo: free.trailingAnchor, constant: 4),
-            eject.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            eject.trailingAnchor.constraint(equalTo: trailingAnchor),
             eject.centerYAnchor.constraint(equalTo: centerYAnchor),
-            eject.widthAnchor.constraint(equalToConstant: 16),
+            ejectWidth,
         ])
     }
 

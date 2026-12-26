@@ -198,6 +198,12 @@ enum Format {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
+    /// Ohne Nachkommastellen, wo sie nicht mehr zählen (z. B. „124 GB“ freier Speicher).
+    static func roundedSize(_ bytes: Int64) -> String {
+        let gb: Int64 = 1_000_000_000
+        return (10 * gb..<1000 * gb).contains(bytes) ? "\(bytes / gb) GB" : size(bytes)
+    }
+
     static func elements(_ n: Int) -> String {
         n == 1 ? "1 Element" : "\(n) Elemente"
     }

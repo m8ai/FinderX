@@ -79,7 +79,7 @@ enum Preferences {
         set { defaults.set(newValue, forKey: "showSidebar"); notify() }
     }
 
-    /// Vom Nutzer an den Schnellzugriff angeheftete Ordner.
+    /// Vom Nutzer an die Seitenleiste angeheftete Ordner.
     static var pinnedFolders: [URL] {
         get {
             (defaults.stringArray(forKey: "pinnedFolders") ?? []).map { URL(fileURLWithPath: $0) }

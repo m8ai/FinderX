@@ -18,7 +18,8 @@ final class AddressBar: NSView, NSTextFieldDelegate {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.cornerRadius = 5
+        // Ab macOS 26 ist das Suchfeld daneben ganz abgerundet.
+        if #available(macOS 26, *) { layer?.cornerRadius = 14 } else { layer?.cornerRadius = 5 }
         layer?.borderWidth = 1
 
         iconView.imageScaling = .scaleProportionallyDown
@@ -51,7 +52,7 @@ final class AddressBar: NSView, NSTextFieldDelegate {
         addSubview(field)
 
         NSLayoutConstraint.activate([
-            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
             iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
             iconView.widthAnchor.constraint(equalToConstant: 16),
             iconView.heightAnchor.constraint(equalToConstant: 16),

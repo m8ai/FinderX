@@ -40,16 +40,16 @@ final class SidebarTests: XCTestCase {
         Preferences.pinnedFolders = [cloud]
         let s = sidebar()
         s.reveal(cloud)
-        XCTAssertEqual(selection(s), ["Schnellzugriff", "OneDrive-Persönlich"])
+        XCTAssertEqual(selection(s), ["Angeheftet", "OneDrive-Persönlich"])
         s.reveal(cloud.appendingPathComponent("Fahrrad/Cube"))
-        XCTAssertEqual(selection(s), ["Schnellzugriff", "OneDrive-Persönlich", "Fahrrad", "Cube"])
+        XCTAssertEqual(selection(s), ["Angeheftet", "OneDrive-Persönlich", "Fahrrad", "Cube"])
         s.reload()
         s.reveal(cloud.appendingPathComponent("Fahrrad"))
-        XCTAssertEqual(selection(s), ["Schnellzugriff", "OneDrive-Persönlich", "Fahrrad"])
+        XCTAssertEqual(selection(s), ["Angeheftet", "OneDrive-Persönlich", "Fahrrad"])
         // Auch ohne vorherige Markierung, z. B. nach dem Neustart
         let fresh = sidebar()
         fresh.reveal(cloud.appendingPathComponent("Fahrrad"))
-        XCTAssertEqual(selection(fresh), ["Schnellzugriff", "OneDrive-Persönlich", "Fahrrad"])
+        XCTAssertEqual(selection(fresh), ["Angeheftet", "OneDrive-Persönlich", "Fahrrad"])
     }
 
     /// War der Ordner beim Start nicht erreichbar, fehlt der gemerkten URL der Schrägstrich am Ende.
@@ -60,7 +60,7 @@ final class SidebarTests: XCTestCase {
         s.reveal(root)
         try fm.createDirectory(at: later, withIntermediateDirectories: true)
         s.reveal(URL(fileURLWithPath: later.path.decomposedStringWithCanonicalMapping, isDirectory: true))
-        XCTAssertEqual(selection(s), ["Schnellzugriff", "später"])
+        XCTAssertEqual(selection(s), ["Angeheftet", "später"])
     }
 
     /// Ordner, die der Baum zeigen kann: Es bleibt bei der Stelle, von der man kommt.
@@ -71,10 +71,10 @@ final class SidebarTests: XCTestCase {
         s.reveal(apps.appendingPathComponent("Fonts"))
         XCTAssertEqual(selection(s).first, "Dieser Mac")
         s.reveal(apps)
-        XCTAssertEqual(selection(s).first, "Schnellzugriff")
+        XCTAssertEqual(selection(s).first, "Angeheftet")
         s.reveal(apps.appendingPathComponent("Fonts"))
-        XCTAssertEqual(selection(s).first, "Schnellzugriff")
-        // Im Baum angeklickt: nicht zum gleichnamigen Eintrag im Schnellzugriff springen
+        XCTAssertEqual(selection(s).first, "Angeheftet")
+        // Im Baum angeklickt: nicht zum gleichnamigen angehefteten Eintrag springen
         let row = try XCTUnwrap((0..<s.outline.numberOfRows).last { (s.outline.item(atRow: $0) as? SidebarNode)?.path == apps.path })
         s.outline.selectRowIndexes([row], byExtendingSelection: false)
         s.reveal(apps)
